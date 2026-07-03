@@ -49,9 +49,13 @@ docker-build:
     docker build -t {{IMAGE}} .
 
 # Push the Docker image to GHCR (requires `docker login ghcr.io`)
-docker-push:
+docker-push: docker-build
     docker push {{IMAGE}}
 
 # Run the Docker image on MINISWAR_PORT, defaulting to 8080.
 docker-run:
     docker run --rm -p {{port}}:{{port}} {{IMAGE}} -addr 0.0.0.0:{{port}} -db /storage/miniswar.sqlite
+
+# Start an interactive bash shell in the Docker image.
+docker-bash:
+    docker run --rm -it --entrypoint /bin/bash {{IMAGE}}

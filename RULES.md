@@ -396,3 +396,113 @@ Applied with the same modifiers as close combat, with high rolls adding hits.
 ### Casualties
 
 Applied as with close combat, no retaliation.  Any casualties require a morale test as a result of the attack.
+
+## Commanders
+
+All characters with the special ability Command (X) are commanders. Commanders may be added to units of any type or size, subject to maximum unit size limits.  When they are added to a unit, the highest point cost commander in the unit becomes the Officer for that unit, and is subject to the same "last-to-die" and placement rules as a normal Officer.  Commanders may also act as a single-figure-unit, known as a "unit-of-one".
+
+Commanders are have two special rules:
+- Whenever you make an activation roll or morale test for any friendly unit that contains a figure within 6" of the unit that contains a commander, that unit may roll one extra die (maximum 3 dice, even if the unit is within range of multiple commanders), this includes the unit the commander is a member of
+- Units with commanders always use the highest commander activation number, even if the base unit has a lower activation number
+- When a unit with a commander is successfully activated, you may immediately attempt to activate another unit that contains a figure within 6" of the unit with the commander that was just activated. The number in the Command (X) ability determines how many additional units the commander may activate. This ability does not cascade, the secondary-activated units do not get to also activate units even if they also contain commander units.
+- A player may only use the Command ability of a character in the first unit they attempt to activate, even if they use the Command ability to activate another unit that contains a character with Command. Essentially, you cannot 
+use multiple figures with Command to activate a string of units all at the same 
+time. Unless the other player has already activated all of their units, a player may 
+not activate more than 3 units at the same time.
+
+## Champions
+
+A Champion is a unit with the special ability "Champion". Champions may only be added to units of the same race as the unit they are being added to. They take the place of the unit's Officer, and are subject to the same "last-to-die" and placement rules as a normal Officer.
+
+When a Champion is in a unit, one of its Combat Dice is replaced with a Champion Die.  Shielding by an opposing unit never removes the Champion Die.
+
+A Champion Die is exactly the same as a normal die, except that if it hits, it does +1 hit.  If, during hit calculation, it the roll exceeded the target number by 10, then the player may choose to apply all the Champion Die hits to the Officer, instead of to the unit. This might kill a Champion or Commander, and is an exception to the "last-to-die" rule for officers.
+
+If a unit has its officer die, it loses one die from morale and activation tests for the remainder of the combat.
+If an officer dies like this, a new figure from the unit becomes the unit's new temporary officer. This temporary officer is subject to the "last-to-die" mechanic, but does not restore the die penalty imposed by the death-of-an-officer event.
+
+## Special Rules
+
+Each of these is activated by the unit having the specific special ability listed in their profile, or by one of their weapons or magic items having the listed special ability.
+
+- Aimed Fire
+  - unit may fire at any enemy unit in range and line of sight, not just the closest enemy unit.
+- Artillery
+  - units may not move and shoot in the same activation, though they 
+    may pivot or about-face and shoot.
+- Brace
+  - Units with Brace, when attacked by Units with Charge, cause their opponents to lose one level of Charge.
+- Charge (X)
+  - The unit receives -X to its Target Number for all combat in its activation (not defense).
+- Courage (X)
+  - +X to all morale test results for the unit
+- Crew (X)
+  - The crew count for an artillery unit with the special ability Artillery.
+- Discorporate
+  - On a successful activation, instead of the normal 2 actions, the unit may teleport up to 300mm to any other point on the table,
+    facing any direction, but no closer than 50mm to any enemy.
+- Enormous
+  - effects LOS and CD
+- Fire Breath 
+  - once per activation
+  - fire shooting attack with a maximum range of 300mm. Roll 5 Combat Dice, including the Champion Die if applicable.
+  - Target may not use Shielding against this attack.
+  - Target must make a morale test after this attack, even if they do not suffer casualties, unless immune to morale tests.
+- Fire Over
+  - Unit may fire over one other unit, maintaining line of sight through it, as long as the skipped unit is within 3" and the line of sight is not blocked by any Large or Enormous models.
+- Flying
+  - Unit may fly over all terrain without penalty, including friendly or enemy units, as long as they can complete their movement without being in contact with them. They may instead stop in contact with the unit as normal.
+- Horrific
+  - Enemy units that take morale tests in conflicts with this unit, do so at a 1 die penalty (minimum 1 die for the target)
+- Indirect Fire
+  - This unit takes a +1 penalty to its Target Number for all shooting attacks when using this ability and does not have to do so.
+  - Units with this ability can shoot any (not just the closest) enemy unit in range, regardless of LOS,
+    as long as any friendly unit does have LOS on the target.
+- Large
+  - Affects LOS and CD
+- Magic Items
+  - This figure may carry magic items.
+- Monster
+  - always units-of-one
+  - cannot be affected by Command units positively or activated by a Command effect.
+  - have a Champion die with the same effect as that of the Champion special ability's Champion Die.
+- Nimble
+  - No penalty for moving through rough ground.
+- Poisonous Breath
+  - Once per activation only
+  - makes a 300mm ranged attack
+  - target rolls 5 dice, taking 1 hit for each result lower than the attacking unit's Activation stat
+  - target receives -1 F for the rest of the turn, gaining the (poisoned) tag.
+  - this never triggers morale tests.
+- Shielding (X)
+  - During combat, a unit containing figures with Shielding may choose to sacrifice 
+    one Combat Die for each level of Shielding it possesses (X), thus forcing the 
+    enemy unit to discard an equal number of Combat Dice. Shielding deductions 
+    are made after all other factors determining Combat Dice are considered, and 
+    they may never lower a unit's Combat Dice below 1. Shielding may only be used 
+    by a unit that is not currently active – in other words, the unit initiating the 
+    combat cannot use Shielding. Units may not use Shielding during an attack to 
+    the unit's flank or rear.
+  - Additionally, if a unit containing figures with Shielding is the target of a 
+    shooting attack to any facing accept its rear, it may use Shielding to reduce the 
+    number of Combat Dice the attacking unit can roll against it by 1 for each level 
+    of Shielding it possesses. Again, this cannot reduce the number of Combat Dice 
+    below 1. Units cannot use Shielding against shooting attacks from artillery. A unit 
+    never has to discard its Champion Die due to Shielding.
+- Stone Gaze
+  - Whenever a unit containing this figure is activated, even if it fails its activation 
+    roll, choose an enemy unit within 12" and line of sight. That unit must roll one 
+    die. If the result is lower than the unit's Activation stat, it takes 1 hit. This ability 
+    is automatic and does not take an action to use.
+- Regenerate (X)
+  - Whenever this figure is activated, it gains back Health equal to its regeneration 
+    level (X). This ability can never take the figure above its starting Health
+- Waterwalk 
+  - A unit containing a figure with this ability does not suffer any movement 
+    penalties for moving through water.
+- Wild Charge
+  - When a unit containing this figure is active and engaged in combat, it may use 
+    Wild Charge to re-roll any one Combat Die. The controlling player may make this 
+    decision after rolling, and may choose which die to re-roll, including the Champion 
+    Die. If a player decides to use this ability, their opponent may also choose to 
+    reroll one Combat Die of their choosing.

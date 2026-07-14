@@ -1,6 +1,8 @@
 function createMiniswarApp() {
   return {
     game: null,
+    legalActions: [],
+    legalActionDetails: [],
     selectedUnit: "",
     selectedMini: "",
     messages: [],
@@ -117,7 +119,7 @@ function createMiniswarApp() {
       });
       if (response.ok) {
         this.newGameConfigOpen = false;
-        await this.setGame(response.game, { resetSelection: true, readOnly: false });
+        await this.setGameFromResponse(response, { resetSelection: true, readOnly: false });
       }
       this.messages = [...(response.messages || []), ...(response.errors || [])];
     },
@@ -273,7 +275,7 @@ function createMiniswarApp() {
       if (response.ok) {
         this.placementPreview = null;
         this.loadGamesOpen = false;
-        await this.setGame(response.game, { resetSelection: true, readOnly: Boolean(response.readOnly) });
+        await this.setGameFromResponse(response, { resetSelection: true, readOnly: Boolean(response.readOnly) });
         this.messages = [`Loaded game ${reference.id} at step ${this.gameStep(response.game)}.`];
         if (this.isReadOnlyGame()) this.messages.push(this.readOnlyGameMessage());
         return true;
@@ -336,7 +338,7 @@ function createMiniswarApp() {
         body: JSON.stringify({ playerId: this.game.activePlayer, unitId: unit.id }),
       });
       if (response.ok) {
-        await this.setGame(response.game);
+        await this.setGameFromResponse(response);
       }
       this.messages = [...(response.messages || []), ...(response.errors || [])];
     },
@@ -357,7 +359,7 @@ function createMiniswarApp() {
       });
       if (response.ok) {
         this.placementPreview = null;
-        await this.setGame(response.game, { resetSelection: true });
+        await this.setGameFromResponse(response, { resetSelection: true });
       }
       this.messages = [...(response.messages || []), ...(response.errors || [])];
       if (!response.ok) {
@@ -378,27 +380,45 @@ function createMiniswarApp() {
         body: JSON.stringify(payload),
       });
       if (response.ok) {
-        await this.setGame(response.game, { resetPivotAxis: true });
+        await this.setGameFromResponse(response, { resetPivotAxis: true });
       }
       this.messages = [...(response.messages || []), ...(response.errors || [])];
     },
 
-    async resolveCombatChoice(combatChoice) {
+    async shootTarget(targetUnitId) {
+      if (this.rejectReadOnlyAction()) return;
+      const unit = this.currentActivationUnit();
+      if (!unit || !targetUnitId) return;
+      this.clearActiveCommand();
+      const response = await this.api(`/api/games/${this.game.id}/actions`, {
+        method: "POST",
+        body: JSON.stringify({ playerId: unit.playerId, unitId: unit.id, type: "shoot", targetUnitId }),
+      });
+      if (response.ok) {
+        await this.setGameFromResponse(response, { resetPivotAxis: true });
+      }
+      this.messages = [...(response.messages || []), ...(response.errors || [])];
+    },
+
+    async resolveCombatChoice(combatChoice, distanceMm = 0) {
       if (this.rejectReadOnlyAction()) return;
       const choice = this.pendingCombatChoice();
       if (!choice) return;
       this.clearActiveCommand();
+      const requestedDistanceMm = distanceMm > 0 ? distanceMm : this.defaultCombatChoiceDistance(combatChoice);
+      const payload = {
+        playerId: choice.winningPlayerId,
+        unitId: choice.winningUnitId,
+        type: "combat_pushback",
+        combatChoice,
+      };
+      if (requestedDistanceMm > 0) payload.distanceMm = requestedDistanceMm;
       const response = await this.api(`/api/games/${this.game.id}/actions`, {
         method: "POST",
-        body: JSON.stringify({
-          playerId: choice.winningPlayerId,
-          unitId: choice.winningUnitId,
-          type: "combat_pushback",
-          combatChoice,
-        }),
+        body: JSON.stringify(payload),
       });
       if (response.ok) {
-        await this.setGame(response.game, { resetPivotAxis: true });
+        await this.setGameFromResponse(response, { resetPivotAxis: true });
       }
       this.messages = [...(response.messages || []), ...(response.errors || [])];
     },
@@ -412,7 +432,7 @@ function createMiniswarApp() {
       if (response.ok) {
         this.placementPreview = null;
         this.clearActiveCommand();
-        await this.setGame(response.game, { resetSelection: true });
+        await this.setGameFromResponse(response, { resetSelection: true });
         this.renderArena();
       }
       this.messages = [...(response.messages || []), ...(response.errors || [])];
@@ -549,13 +569,28 @@ function createMiniswarApp() {
       this.activeCommand = null;
     },
 
+    legalAction(type) {
+      return (this.legalActionDetails || []).find((action) => action.type === type) || null;
+    },
+
+    canShoot() {
+      return Boolean(this.canAct() && this.legalAction("shoot")?.targets?.length);
+    },
+
+    shootTargets() {
+      return this.legalAction("shoot")?.targets || [];
+    },
+
     combatChoiceLabel(choice) {
       return {
-        pushback_25: "Push 25mm",
-        pushback_75: "Push 75mm",
+        pushback_150: "Push up to 150mm",
         withdraw_25: "Withdraw 25mm",
         decline: "Decline",
       }[choice] || choice;
+    },
+
+    defaultCombatChoiceDistance(choice) {
+      return choice === "pushback_150" ? 150 : 0;
     },
 
     canActivate() {
@@ -702,6 +737,12 @@ function createMiniswarApp() {
       if (!activation.success) return 1;
       if (activationRecord?.result?.wasDisordered && activationRecord?.result?.disorderCleared) return 1;
       return 2;
+    },
+
+    async setGameFromResponse(response, options = {}) {
+      this.legalActions = response.legalActions || [];
+      this.legalActionDetails = response.legalActionDetails || [];
+      await this.setGame(response.game, options);
     },
 
     async setGame(game, options = {}) {
@@ -1105,16 +1146,24 @@ function createMiniswarApp() {
       }
       const unit = this.currentActivationUnit();
       if (!unit?.placed || !this.canAct()) return;
-      const positions = this.controlRowPositions(unit, 3);
+      const hasShoot = this.canShoot();
+      const positions = this.controlRowPositions(unit, hasShoot ? 4 : 3);
       this.appendArenaControl(root, positions[0].x, positions[0].y, ">", unit.playerId, () => this.setActiveCommand("move"), "Move", this.isCommandActive("move"));
       this.appendArenaControl(root, positions[1].x, positions[1].y, "*", unit.playerId, () => this.setActiveCommand("pivot"), "Pivot", this.isCommandActive("pivot"));
-      this.appendArenaControl(root, positions[2].x, positions[2].y, "~", unit.playerId, () => void this.skipActiveUnit(), "Skip");
+      if (hasShoot) {
+        this.appendArenaControl(root, positions[2].x, positions[2].y, "x", unit.playerId, () => this.setActiveCommand("shoot"), "Shoot", this.isCommandActive("shoot"));
+      }
+      const skipPosition = positions[hasShoot ? 3 : 2];
+      this.appendArenaControl(root, skipPosition.x, skipPosition.y, "~", unit.playerId, () => void this.skipActiveUnit(), "Skip");
       if (this.activeCommand?.type === "move") {
         this.appendMoveArrow(root, unit, "forward");
         this.appendMoveArrow(root, unit, "backward");
       }
       if (this.activeCommand?.type === "pivot") {
         this.appendPivotStar(root, unit);
+      }
+      if (this.activeCommand?.type === "shoot") {
+        this.appendShootTargets(root);
       }
     },
 
@@ -1178,24 +1227,81 @@ function createMiniswarApp() {
       root.appendChild(star);
     },
 
+    appendShootTargets(root) {
+      const size = this.controlSize();
+      for (const target of this.shootTargets()) {
+        const center = target.center || this.unitWorldCenter((this.game?.units || []).find((unit) => unit.id === target.unitId) || {});
+        const group = this.svgElement("g", { class: "shoot-target", "data-arena-control": `shoot-${target.unitId}`, transform: `translate(${center.x} ${center.y})` });
+        group.addEventListener("click", (event) => {
+          event.stopPropagation();
+          void this.shootTarget(target.unitId);
+        });
+        const title = `${target.weapon} ${Math.round(target.rangeMm)}mm`;
+        group.appendChild(this.svgElement("title")).textContent = title;
+        group.appendChild(this.svgElement("circle", { r: size * 0.42 }));
+        group.appendChild(this.svgElement("line", { x1: -size * 0.62, y1: 0, x2: size * 0.62, y2: 0 }));
+        group.appendChild(this.svgElement("line", { x1: 0, y1: -size * 0.62, x2: 0, y2: size * 0.62 }));
+        root.appendChild(group);
+      }
+    },
+
     renderCombatChoiceOverlay(root) {
       const choice = this.pendingCombatChoice();
       if (!choice) return;
       const unit = this.game?.units?.find((candidate) => candidate.id === choice.winningUnitId);
       if (!unit?.placed) return;
-      const positions = this.controlRowPositions(unit, choice.choices?.length || 0);
-      (choice.choices || []).forEach((combatChoice, index) => {
-        this.appendArenaControl(root, positions[index].x, positions[index].y, this.combatChoiceGlyph(combatChoice), unit.playerId, () => void this.resolveCombatChoice(combatChoice), this.combatChoiceLabel(combatChoice));
-      });
+      this.appendCombatChoiceLine(root, unit, choice);
+      if ((choice.choices || []).includes("decline")) {
+        const position = this.controlRowPosition(unit, 1);
+        this.appendArenaControl(root, position.x, position.y, "x", unit.playerId, () => void this.resolveCombatChoice("decline"), "Decline pushback");
+      }
     },
 
-    combatChoiceGlyph(choice) {
-      return {
-        pushback_25: "25",
-        pushback_75: "75",
-        withdraw_25: "<",
-        decline: "x",
-      }[choice] || "?";
+    appendCombatChoiceLine(root, unit, choice) {
+      const start = this.unitWorldCenter(unit);
+      const vector = this.combatChoiceVector(choice, unit);
+      const forwardChoice = (choice.choices || []).includes("pushback_150") ? "pushback_150" : "";
+      const backwardChoice = (choice.choices || []).includes("withdraw_25") ? "withdraw_25" : "";
+      if (forwardChoice) {
+        const end = { x: start.x + vector.x * 150, y: start.y + vector.y * 150 };
+        this.appendCombatChoiceSegment(root, unit, start, end, forwardChoice, "Push losing unit up to 150mm", true, 150);
+      }
+      if (backwardChoice) {
+        const end = { x: start.x - vector.x * 25, y: start.y - vector.y * 25 };
+        this.appendCombatChoiceSegment(root, unit, start, end, backwardChoice, "Withdraw winning unit 25mm", false, 0);
+      }
+    },
+
+    appendCombatChoiceSegment(root, unit, start, end, combatChoice, title, arrowHead, maxDistance) {
+      const group = this.svgElement("g", { class: `combat-choice-line p${unit.playerId}`, "data-arena-control": combatChoice });
+      group.addEventListener("click", (event) => {
+        event.stopPropagation();
+        void this.resolveCombatChoice(combatChoice, maxDistance > 0 ? this.combatChoiceDistanceAtPoint(this.arenaPoint(event), start, end, maxDistance) : 0);
+      });
+      group.appendChild(this.svgElement("title")).textContent = title;
+      group.appendChild(this.svgElement("line", { class: "move-arrow-hit", x1: start.x, y1: start.y, x2: end.x, y2: end.y }));
+      group.appendChild(this.svgElement("line", { x1: start.x, y1: start.y, x2: end.x, y2: end.y }));
+      if (arrowHead) {
+        const head = this.controlSize() * 0.35;
+        const angle = Math.atan2(end.y - start.y, end.x - start.x);
+        const left = { x: end.x - Math.cos(angle - Math.PI / 6) * head, y: end.y - Math.sin(angle - Math.PI / 6) * head };
+        const right = { x: end.x - Math.cos(angle + Math.PI / 6) * head, y: end.y - Math.sin(angle + Math.PI / 6) * head };
+        group.appendChild(this.svgElement("path", { d: `M ${end.x} ${end.y} L ${left.x} ${left.y} L ${right.x} ${right.y} Z` }));
+      }
+      root.appendChild(group);
+    },
+
+    combatChoiceDistanceAtPoint(point, start, end, maxDistance) {
+      const dx = end.x - start.x;
+      const dy = end.y - start.y;
+      const length = Math.hypot(dx, dy);
+      if (length <= 0) return 1;
+      const projection = ((point.x - start.x) * dx + (point.y - start.y) * dy) / length;
+      return Math.max(1, Math.min(maxDistance, Math.round(projection)));
+    },
+
+    combatChoiceVector(choice, unit) {
+      return this.moveVector(unit, "forward");
     },
 
     isEngagedUnit(unitId) {

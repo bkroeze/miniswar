@@ -572,9 +572,11 @@ func TestMoveIntoCombatAcrossPassableObstacleAddsFortificationModifier(t *testin
 func TestCombatChoicePushbackMovesLoserAndClosesEngagement(t *testing.T) {
 	engine := NewEngine(37)
 	g := combatChoiceGame()
+	g.Units[0].Y = 275
+	g.Units[1].Y = 250
 	loserBeforeY := g.Units[1].Y
 
-	rec, err := engine.ApplyAction(g, ActionRequest{PlayerID: 1, UnitID: "u1", Type: ActionCombatPushback, CombatChoice: CombatChoicePushback25})
+	rec, err := engine.ApplyAction(g, ActionRequest{PlayerID: 1, UnitID: "u1", Type: ActionCombatPushback, CombatChoice: CombatChoicePushback150, DistanceMM: 90})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -585,12 +587,26 @@ func TestCombatChoicePushbackMovesLoserAndClosesEngagement(t *testing.T) {
 	if g.Engagements[0].Active {
 		t.Fatalf("resolved choice should close engagement: %+v", g.Engagements[0])
 	}
-	if got := mathRound(g.Units[1].Y - loserBeforeY); got != -25 {
-		t.Fatalf("loser moved %.0fmm, want -25mm", got)
+	if got := mathRound(g.Units[1].Y - loserBeforeY); got != -90 {
+		t.Fatalf("loser moved %.0fmm, want -90mm", got)
 	}
 	choiceResult := rec.Result.(map[string]any)["combatChoice"].(CombatChoiceResult)
-	if choiceResult.MovingUnitID != "u2" || choiceResult.RequestedDistanceMM != 25 || choiceResult.MovedDistanceMM != 25 || choiceResult.StoppedBy != "completed" {
+	if choiceResult.MovingUnitID != "u2" || choiceResult.RequestedDistanceMM != 90 || choiceResult.MovedDistanceMM != 90 || choiceResult.StoppedBy != "completed" {
 		t.Fatalf("structured choice result missing movement detail: %+v", choiceResult)
+	}
+}
+
+func TestCombatChoicePushbackRequiresDistanceNoMoreThan150(t *testing.T) {
+	engine := NewEngine(37)
+	for _, distance := range []float64{0, -1, 151} {
+		g := combatChoiceGame()
+		_, err := engine.ApplyAction(g, ActionRequest{PlayerID: 1, UnitID: "u1", Type: ActionCombatPushback, CombatChoice: CombatChoicePushback150, DistanceMM: distance})
+		if err == nil {
+			t.Fatalf("distance %.0f should be rejected", distance)
+		}
+		if g.PendingCombatChoice == nil || !g.Engagements[0].Active {
+			t.Fatalf("invalid distance should preserve pending combat state: pending=%+v engagement=%+v", g.PendingCombatChoice, g.Engagements[0])
+		}
 	}
 }
 
@@ -600,7 +616,7 @@ func TestCombatChoiceMovementStopsAtBattlemapEdge(t *testing.T) {
 	g.Battlemap = Battlemap{ID: "small", Name: "Small", WidthMM: 760, HeightMM: 520}
 	g.Units[1].Y = 10
 
-	rec, err := engine.ApplyAction(g, ActionRequest{PlayerID: 1, UnitID: "u1", Type: ActionCombatPushback, CombatChoice: CombatChoicePushback25})
+	rec, err := engine.ApplyAction(g, ActionRequest{PlayerID: 1, UnitID: "u1", Type: ActionCombatPushback, CombatChoice: CombatChoicePushback150, DistanceMM: 150})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -633,17 +649,132 @@ func TestCombatChoiceWithdrawMovesWinnerAndRejectsWrongUnit(t *testing.T) {
 func TestDefenderWonPushbackMovesLosingAttackerAwayFromDefender(t *testing.T) {
 	engine := NewEngine(39)
 	g := combatChoiceGame()
+	g.Units[0].Y = 275
+	g.Units[1].Y = 250
 	g.PendingCombatChoice.WinningPlayerID = 2
 	g.PendingCombatChoice.WinningUnitID = "u2"
 	g.PendingCombatChoice.WinningIsAttacker = false
 	g.PendingCombatChoice.LosingUnitID = "u1"
 	attackerBeforeY := g.Units[0].Y
 
-	if _, err := engine.ApplyAction(g, ActionRequest{PlayerID: 2, UnitID: "u2", Type: ActionCombatPushback, CombatChoice: CombatChoicePushback25}); err != nil {
+	if _, err := engine.ApplyAction(g, ActionRequest{PlayerID: 2, UnitID: "u2", Type: ActionCombatPushback, CombatChoice: CombatChoicePushback150, DistanceMM: 150}); err != nil {
 		t.Fatal(err)
 	}
-	if got := mathRound(g.Units[0].Y - attackerBeforeY); got != 25 {
-		t.Fatalf("losing attacker moved %.0fmm, want 25mm away from defender", got)
+	if got := mathRound(g.Units[0].Y - attackerBeforeY); got != -150 {
+		t.Fatalf("losing attacker moved %.0fmm, want -150mm in defender facing direction", got)
+	}
+}
+
+func TestCombatChoicePushbackChainsContactedUnit(t *testing.T) {
+	engine := NewEngine(40)
+	g := combatChoiceGame()
+	g.Units[0].Y = 275
+	g.Units[1].Y = 250
+	chain := formationUnit("u3", 2, 100, 100, 0, 1)
+	g.Units = append(g.Units, chain)
+
+	if _, err := engine.ApplyAction(g, ActionRequest{PlayerID: 1, UnitID: "u1", Type: ActionCombatPushback, CombatChoice: CombatChoicePushback150, DistanceMM: 150}); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := mathRound(g.Units[1].Y); got != 100 {
+		t.Fatalf("loser y = %.0f, want 100", got)
+	}
+	if got := mathRound(g.Units[2].Y); got != 50 {
+		t.Fatalf("contacted unit y = %.0f, want 50 to keep 25mm clearance", got)
+	}
+	if distance := mathRound(unitDistance(g.Units[1], g.Units[2])); distance != 25 {
+		t.Fatalf("chain clearance = %.0fmm, want 25mm", distance)
+	}
+}
+
+func TestCombatChoicePushbackRechecksPreviouslyProcessedChainedUnit(t *testing.T) {
+	engine := NewEngine(40)
+	g := combatChoiceGame()
+	g.Units[0].X = 50
+	g.Units[0].Y = 100
+	g.Units[0].FacingDeg = 90
+	g.Units[1].X = 75
+	g.Units[1].Y = 100
+	g.PendingCombatChoice.AxisDX = 1
+	g.PendingCombatChoice.AxisDY = 0
+	g.PendingCombatChoice.WinningIsAttacker = true
+
+	alreadyProcessed := formationUnit("u3", 2, 149, 100, 90, 1)
+	secondContact := formationUnit("u4", 2, 125, 100, 90, 1)
+	downstream := formationUnit("u5", 2, 198, 100, 90, 1)
+	g.Units = append(g.Units, alreadyProcessed, secondContact, downstream)
+
+	if _, err := engine.ApplyAction(g, ActionRequest{PlayerID: 1, UnitID: "u1", Type: ActionCombatPushback, CombatChoice: CombatChoicePushback150, DistanceMM: 150}); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := range g.Units {
+		for j := i + 1; j < len(g.Units); j++ {
+			if g.Units[i].ID == "u1" || g.Units[j].ID == "u1" {
+				continue
+			}
+			if distance := mathRound(unitDistance(g.Units[i], g.Units[j])); distance < 25 {
+				t.Fatalf("%s and %s clearance = %.0fmm, want at least 25mm", g.Units[i].ID, g.Units[j].ID, distance)
+			}
+		}
+	}
+}
+
+func TestTiedFrontToFrontCombatAutomaticallyPushesBothUnits(t *testing.T) {
+	engine := NewEngine(41)
+	attacker := formationUnit("u1", 1, 100, 100, 0, 1)
+	defender := formationUnit("u2", 2, 100, 75, 180, 1)
+	attacker.Stats = UnitStats{A: 1, D: 100, CD: 1, H: 20}
+	defender.Stats = UnitStats{A: 1, D: 100, CD: 1, H: 20}
+	setMiniHealth(&attacker, 20)
+	setMiniHealth(&defender, 20)
+	engagement := CombatEngagement{ID: "front", AttackerUnitID: "u1", DefenderUnitID: "u2", DefenderFace: CombatFaceFront, AxisDX: 0, AxisDY: -1, Active: true}
+	g := &Game{Round: 1, Phase: "activated", RandomSeed: 41, Battlemap: Battlemaps()[0], Units: []Unit{attacker, defender}, Engagements: []CombatEngagement{engagement}}
+	distanceBefore := unitDistance(attacker, defender)
+
+	result := engine.resolveCombatRound(g, engagement, 0, "u1", nil)
+
+	if result.WinnerUnitID != "" || result.PendingChoice != nil || g.PendingCombatChoice != nil {
+		t.Fatalf("tied combat should not create winner choice: result=%+v pending=%+v", result, g.PendingCombatChoice)
+	}
+	if len(result.TiePushback) != 2 || g.Engagements[0].Active {
+		t.Fatalf("tie pushback should move both units and close combat: result=%+v engagement=%+v", result.TiePushback, g.Engagements[0])
+	}
+	for _, pushback := range result.TiePushback {
+		if got := mathRound(pushback.MovedDistanceMM); got != 25 {
+			t.Fatalf("%s tie pushback moved %.0fmm, want 25mm", pushback.MovingUnitID, got)
+		}
+	}
+	if distanceAfter := unitDistance(g.Units[0], g.Units[1]); distanceAfter <= distanceBefore {
+		t.Fatalf("tie pushback did not increase separation: before %.2f after %.2f", distanceBefore, distanceAfter)
+	}
+}
+
+func TestTiedFlankCombatAutomaticallyPushesBothUnits(t *testing.T) {
+	engine := NewEngine(42)
+	attacker := formationUnit("u1", 1, 75, 100, 90, 1)
+	defender := formationUnit("u2", 2, 100, 100, 0, 1)
+	attacker.Stats = UnitStats{A: 1, D: 100, CD: 1, H: 20}
+	defender.Stats = UnitStats{A: 1, D: 100, CD: 1, H: 20}
+	setMiniHealth(&attacker, 20)
+	setMiniHealth(&defender, 20)
+	engagement := CombatEngagement{ID: "flank", AttackerUnitID: "u1", DefenderUnitID: "u2", DefenderFace: CombatFaceLeft, AxisDX: 1, AxisDY: 0, Active: true}
+	g := &Game{Round: 1, Phase: "activated", RandomSeed: 42, Battlemap: Battlemaps()[0], Units: []Unit{attacker, defender}, Engagements: []CombatEngagement{engagement}}
+	distanceBefore := unitDistance(attacker, defender)
+
+	result := engine.resolveCombatRound(g, engagement, 0, "u1", nil)
+
+	if len(result.TiePushback) != 2 || result.PendingChoice != nil || g.PendingCombatChoice != nil {
+		t.Fatalf("flank tie should automatically push both units: result=%+v pending=%+v", result, g.PendingCombatChoice)
+	}
+	for _, pushback := range result.TiePushback {
+		if got := mathRound(pushback.MovedDistanceMM); got != 25 {
+			t.Fatalf("%s flank tie pushback moved %.0fmm, want 25mm", pushback.MovingUnitID, got)
+		}
+	}
+	if distanceAfter := unitDistance(g.Units[0], g.Units[1]); distanceAfter <= distanceBefore {
+		t.Fatalf("flank tie pushback did not increase separation: before %.2f after %.2f", distanceBefore, distanceAfter)
 	}
 }
 
@@ -869,6 +1000,44 @@ func TestMoraleCascadeSkipsUnitsAlreadyTestedThisRound(t *testing.T) {
 				Result: map[string]any{
 					"combatRounds": []CombatRoundResult{
 						{MoraleTests: []MoraleTestResult{{UnitID: "u2", Passed: true}}},
+					},
+				},
+			},
+		},
+	}
+	broken := oneMiniUnit("u1", 1, 100, 100, 0)
+	broken.Broken = true
+	broken.Placed = false
+	alreadyTested := oneMiniUnit("u2", 1, 125, 100, 0)
+	alreadyTested.Stats.A = 11
+	alreadyTested.Disordered = true
+	notYetTested := oneMiniUnit("u3", 1, 150, 100, 0)
+	notYetTested.Stats.A = 11
+	notYetTested.Disordered = true
+	g.Units = []Unit{broken, alreadyTested, notYetTested}
+
+	cascade := engine.resolveBrokenCascade(g, "u1", moraleTestedThisRound(g))
+
+	if len(cascade) != 1 || cascade[0].UnitID != "u3" {
+		t.Fatalf("cascade got %+v, want only not-yet-tested u3", cascade)
+	}
+	if g.Units[1].Broken || !g.Units[2].Broken {
+		t.Fatalf("wrong cascade state: already=%+v notYet=%+v", g.Units[1], g.Units[2])
+	}
+}
+
+func TestMoraleCascadeSkipsUnitsWithShootingMoraleThisRound(t *testing.T) {
+	engine := NewEngine(29)
+	g := &Game{
+		Round:      1,
+		RandomSeed: 29,
+		Battlemap:  Battlemaps()[0],
+		ActionHistory: []ActionRecord{
+			{
+				Round: 1,
+				Result: map[string]any{
+					"shooting": ShootResult{
+						MoraleTests: []MoraleTestResult{{UnitID: "u2", Passed: true}},
 					},
 				},
 			},
@@ -1445,6 +1614,151 @@ func TestLegalActionsDoesNotExposeWheel(t *testing.T) {
 	}
 }
 
+func TestLegalActionsExposeShootOnlyWithLegalTarget(t *testing.T) {
+	g := shootingTestGame(t, UnitSetup{
+		BaseWidthMM: 25, BaseDepthMM: 25, Count: 5,
+		Stats:     UnitStats{A: 6, D: 8, CD: 1, H: 1},
+		Equipment: []string{"Bow"},
+	}, UnitSetup{
+		BaseWidthMM: 25, BaseDepthMM: 25, Count: 5,
+		Stats: UnitStats{A: 5, D: 8, CD: 1, H: 1},
+	})
+	if !containsString(LegalActions(g), ActionShoot) {
+		t.Fatalf("legal actions = %v, want shoot", LegalActions(g))
+	}
+	details := LegalActionDetails(g)
+	var shoot LegalAction
+	for _, detail := range details {
+		if detail.Type == ActionShoot {
+			shoot = detail
+		}
+	}
+	if len(shoot.Targets) != 1 || shoot.Targets[0].UnitID != "u2" || shoot.Targets[0].Weapon != "Bow" {
+		t.Fatalf("shoot details = %+v, want one bow target", shoot)
+	}
+
+	g.Units[1].Y = 900
+	if containsString(LegalActions(g), ActionShoot) {
+		t.Fatalf("shoot should not be legal out of range, actions=%v", LegalActions(g))
+	}
+}
+
+func TestShootingWeaponAndSpecialAbilityParsing(t *testing.T) {
+	unit := Unit{Name: "Elf Ballista", Equipment: []string{"Hand Weapon"}, Special: []string{"Indirect Fire", "Shielding (1)", "Large"}}
+	weapon, rangeMM, ok := shootingWeapon(unit)
+	if !ok || weapon != "Ballista" || rangeMM != 750 {
+		t.Fatalf("weapon=%q range=%.0f ok=%v, want Ballista 750 true", weapon, rangeMM, ok)
+	}
+	for _, ability := range []string{"Indirect Fire", "Shielding", "Large"} {
+		if !hasSpecialAbility(unit, ability) {
+			t.Fatalf("expected ability %q in %+v", ability, unit.Special)
+		}
+	}
+}
+
+func TestShootingLineOfSightFrontArcAndBlocking(t *testing.T) {
+	g := shootingTestGame(t, UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Stats: UnitStats{A: 6, D: 8, CD: 1, H: 1}, Equipment: []string{"Bow"}}, UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Stats: UnitStats{A: 5, D: 8, CD: 1, H: 1}})
+	if !containsString(LegalActions(g), ActionShoot) {
+		t.Fatalf("front target should be legal, actions=%v", LegalActions(g))
+	}
+
+	g.Units[1].Y = 420
+	if containsString(LegalActions(g), ActionShoot) {
+		t.Fatalf("target behind front arc should not be legal, actions=%v", LegalActions(g))
+	}
+
+	g = shootingTestGameWithBlocker(t, nil)
+	if containsString(LegalActions(g), ActionShoot) {
+		t.Fatalf("ordinary blocker should block LOS, actions=%v", LegalActions(g))
+	}
+}
+
+func TestIndirectFireBypassesLineOfSightBlocker(t *testing.T) {
+	g := shootingTestGameWithBlocker(t, []string{"Indirect Fire"})
+	if !containsString(LegalActions(g), ActionShoot) {
+		t.Fatalf("indirect fire should bypass LOS blocker, actions=%v", LegalActions(g))
+	}
+}
+
+func TestLargeTargetIgnoresOrdinaryLineOfSightBlocker(t *testing.T) {
+	g := shootingTestGameWithBlocker(t, nil)
+	g.Units[2].Special = []string{"Large"}
+	if !containsString(LegalActions(g), ActionShoot) {
+		t.Fatalf("large target should ignore ordinary blocker, actions=%v", LegalActions(g))
+	}
+}
+
+func TestShootActionRejectsSecondShotInActivation(t *testing.T) {
+	engine := NewEngine(7)
+	g := shootingTestGame(t, UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Stats: UnitStats{A: 20, D: 8, CD: 1, H: 1}, Equipment: []string{"Bow"}}, UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 5, Stats: UnitStats{A: 11, D: 1, CD: 1, H: 1}})
+	if _, err := engine.ApplyAction(g, ActionRequest{PlayerID: 1, UnitID: "u1", Type: ActionShoot, TargetUnitID: "u2"}); err != nil {
+		t.Fatal(err)
+	}
+	g.CurrentActivation = &Activation{UnitID: "u1", PlayerID: 1, Success: true, ActionsRemaining: 1, ShotsTaken: 1}
+	if _, err := engine.ApplyAction(g, ActionRequest{PlayerID: 1, UnitID: "u1", Type: ActionShoot, TargetUnitID: "u2"}); err == nil {
+		t.Fatal("expected second shot in same activation to be rejected")
+	}
+}
+
+func TestShootActionRejectedAfterDisorderClearingActivation(t *testing.T) {
+	engine := NewEngine(7)
+	g := shootingTestGame(t, UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Stats: UnitStats{A: 20, D: 8, CD: 1, H: 1}, Equipment: []string{"Bow"}}, UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 5, Stats: UnitStats{A: 11, D: 1, CD: 1, H: 1}})
+	g.CurrentActivation = &Activation{UnitID: "u1", PlayerID: 1, Success: true, LimitedToSimpleAction: true, ActionsRemaining: 1}
+
+	if containsString(LegalActions(g), ActionShoot) {
+		t.Fatalf("shoot should not be legal after clearing disorder, actions=%v", LegalActions(g))
+	}
+	if _, err := engine.ApplyAction(g, ActionRequest{PlayerID: 1, UnitID: "u1", Type: ActionShoot, TargetUnitID: "u2"}); err == nil {
+		t.Fatal("expected shooting after clearing disorder to be rejected")
+	}
+}
+
+func TestActivateMarksDisorderClearingActivationSimpleOnly(t *testing.T) {
+	engine := NewEngine(7)
+	g := shootingTestGame(t, UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Stats: UnitStats{A: 20, D: 8, CD: 1, H: 1}, Equipment: []string{"Bow"}}, UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 5, Stats: UnitStats{A: 11, D: 1, CD: 1, H: 1}})
+	g.Phase = "awaiting_activation"
+	g.CurrentActivation = nil
+	g.Units[0].ActivationNumber = 1
+	g.Units[0].Disordered = true
+
+	if _, _, err := engine.Activate(g, ActivateRequest{PlayerID: 1, UnitID: "u1"}); err != nil {
+		t.Fatal(err)
+	}
+	if g.CurrentActivation == nil || !g.CurrentActivation.LimitedToSimpleAction {
+		t.Fatalf("activation = %+v, want limited to simple action", g.CurrentActivation)
+	}
+	if containsString(LegalActions(g), ActionShoot) {
+		t.Fatalf("shoot should not be legal after activation cleared disorder, actions=%v", LegalActions(g))
+	}
+}
+
+func TestShootingShieldingDiceReductionCasualtiesMoraleAndSnapshot(t *testing.T) {
+	engine := NewEngine(3)
+	g := shootingTestGame(t, UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 5, Stats: UnitStats{A: 20, D: 8, CD: 1, H: 1}, Equipment: []string{"Bow"}}, UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 5, MaxHealth: 3, CurrentHealth: 3, CurrentHealthSet: true, Stats: UnitStats{A: 11, D: 1, CD: 1, H: 3}, Special: []string{"Shielding (1)"}})
+	before, err := Snapshot(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := engine.ApplyAction(g, ActionRequest{PlayerID: 1, UnitID: "u1", Type: ActionShoot, TargetUnitID: "u2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := rec.Result.(map[string]any)["shooting"].(ShootResult)
+	if result.DiceCount != 4 {
+		t.Fatalf("dice = %d, want 4 after shielding reduction", result.DiceCount)
+	}
+	if len(result.Casualties) == 0 || len(result.MoraleTests) == 0 {
+		t.Fatalf("shooting result should include casualties and morale: %+v", result)
+	}
+	restored, err := Restore(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(restored.ActionHistory) != 0 || restored.CurrentActivation == nil || restored.CurrentActivation.ShotsTaken != 0 {
+		t.Fatalf("restored snapshot = actions %d activation %+v, want pre-shot state", len(restored.ActionHistory), restored.CurrentActivation)
+	}
+}
+
 func TestNewGameSupportsMultipleUnitsPerPlayer(t *testing.T) {
 	engine := NewEngine(1)
 	g, err := engine.NewGame(Setup{
@@ -1749,6 +2063,68 @@ func finishActivation(t *testing.T, engine *Engine, g *Game, unitID string, play
 			t.Fatal(err)
 		}
 	}
+}
+
+func shootingTestGame(t *testing.T, attackerSetup, targetSetup UnitSetup) *Game {
+	t.Helper()
+	engine := NewEngine(1)
+	g, err := engine.NewGame(Setup{Player1: attackerSetup, Player2: targetSetup})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Phase = "activated"
+	g.ActivePlayer = 1
+	g.CurrentActivation = &Activation{UnitID: "u1", PlayerID: 1, Success: true, ActionsRemaining: 2}
+	g.Units[0].Placed = true
+	g.Units[0].X = 100
+	g.Units[0].Y = 300
+	g.Units[0].FacingDeg = 0
+	g.Units[1].Placed = true
+	g.Units[1].X = 100
+	g.Units[1].Y = 100
+	g.Units[1].FacingDeg = 180
+	return g
+}
+
+func shootingTestGameWithBlocker(t *testing.T, attackerSpecial []string) *Game {
+	t.Helper()
+	engine := NewEngine(1)
+	g, err := engine.NewGame(Setup{
+		Player1Units: []UnitSetup{
+			{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Stats: UnitStats{A: 6, D: 8, CD: 1, H: 1}, Equipment: []string{"Bow"}, Special: attackerSpecial},
+			{BaseWidthMM: 100, BaseDepthMM: 50, Count: 1, Stats: UnitStats{A: 5, D: 8, CD: 1, H: 1}},
+		},
+		Player2: UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Stats: UnitStats{A: 5, D: 8, CD: 1, H: 1}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Phase = "activated"
+	g.ActivePlayer = 1
+	g.CurrentActivation = &Activation{UnitID: "u1", PlayerID: 1, Success: true, ActionsRemaining: 2}
+	g.Units[0].Placed = true
+	g.Units[0].X = 100
+	g.Units[0].Y = 300
+	g.Units[0].FacingDeg = 0
+	g.Units[1].Placed = true
+	g.Units[1].X = 0
+	g.Units[1].Y = 200
+	g.Units[1].FacingDeg = 0
+	g.Units[1].Minis[0].WidthMM = 300
+	g.Units[2].Placed = true
+	g.Units[2].X = 100
+	g.Units[2].Y = 100
+	g.Units[2].FacingDeg = 180
+	return g
+}
+
+func containsString(values []string, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
 }
 
 func hasCombatModifier(modifiers []CombatModifier, label string) bool {

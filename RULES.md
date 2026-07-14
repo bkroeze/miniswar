@@ -53,6 +53,7 @@ When activated, unless special rules apply, each unit gets 2 actions.  They can 
 - Move, up to the unit's movement limit in a straight line forward, or backwards up to half of the unit's movement.  If this is done a second time in one activation, the movement rate is halved.  A unit with an `M` stat moves `M * 25mm`; otherwise it uses the default `100mm`.
 - Pivot, done by pivoting about the officer to any new direction
 - About Face - which reorganizes the back line with a full line and moves the officer
+- Shoot at one enemy unit with a listed shooting weapon
 - Skip - end the current activation's remaining actions
 
 Special abilities are planned rules, but are not currently available actions.
@@ -120,7 +121,7 @@ If a unit loses figures, it must make a "Morale Test".
 
 #### Pushback
 
-The winner of the round of combat is presented with the option to pushback their opposing unit by 25mm or 75mm, or else to themselves withdraw by 25mm.  The pushback or withdraw must be on the same axis in the direction that the attacker was moving before.  The pushback automatically stops at obstacles or the edge of the table. They may also decline either option.
+If a combat round ends without either unit being entirely removed, compare total hits delivered. The side that delivered more hits may push the losing unit up to 150mm in the winner's facing direction, withdraw its own unit 25mm back along that same axis, or decline. The pushed distance is selected along the 150mm pushback control. Pushback and withdrawal stop before the table edge or impassable terrain, ignore rough-ground movement penalties, and chain through contacted units so each contacted unit moves back far enough to keep at least 25mm clearance. If hits are tied, both combat units automatically push back 25mm directly away from each other.
 
 ### Morale Tests
 
@@ -355,7 +356,9 @@ flowchart TD
 
 A unit may use an action to shoot at an enemy unit, no unit without a special ability overriding this rule may shoot twice in the same activation.
 
-Only units with the special ability "ranged" may shoot, and their range is limited by the weapon they bear.
+Only units with a weapon on the list below may shoot, and their range is limited by the weapon they bear.
+
+Units must have line-of-sight on the target unit, unless they have "Indirect Fire" special ability.
 
 ### Weapon Range Table
 

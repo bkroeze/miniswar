@@ -501,7 +501,13 @@ function createMiniswarApp() {
     async submitTargetedCommand(target) {
       const type = this.activeCommand?.type;
       if (!["fire_breath", "poisonous_breath"].includes(type) || !target) return;
-      await this.takeAction(type, { targetUnitId: target.targetUnitId || target.unitId });
+      const options = { targetUnitId: target.targetUnitId || target.unitId };
+      if (type === "fire_breath") {
+        if (Object.hasOwn(target, "useIndirect")) options.useIndirect = Boolean(target.useIndirect);
+        else if (Object.hasOwn(target, "indirect")) options.useIndirect = Boolean(target.indirect);
+        else if (target.los?.indirect) options.useIndirect = true;
+      }
+      await this.takeAction(type, options);
     },
 
     async submitActiveTarget(target) {
@@ -821,7 +827,7 @@ function createMiniswarApp() {
 
     actionTargetOptions(type) {
       const targets = this.actionTargets(type);
-      if (type !== "shoot") return targets;
+      if (!["shoot", "fire_breath"].includes(type)) return targets;
       return targets.flatMap((target) => {
         const indirect = { ...target, useIndirect: true };
         if (target.los?.indirect) return [indirect];
@@ -871,7 +877,7 @@ function createMiniswarApp() {
 
     targetLabelForAction(type, target) {
       const unit = this.game?.units?.find((candidate) => candidate.id === (target.targetUnitId || target.unitId));
-      const mode = type === "shoot" ? ` · ${target.useIndirect ? "indirect" : "direct"}` : "";
+      const mode = ["shoot", "fire_breath"].includes(type) ? ` · ${target.useIndirect ? "indirect" : "direct"}` : "";
       const range = Number.isFinite(target.rangeMm) ? ` · ${Math.round(target.rangeMm)}mm` : "";
       const spotter = target.useIndirect && target.spotterUnitIds?.length ? ` · spotted by ${target.spotterUnitIds.join(", ")}` : "";
       return `${unit?.name || target.targetUnitId || target.unitId}${range}${mode}${spotter}`;

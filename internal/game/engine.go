@@ -815,9 +815,10 @@ func (e *Engine) resolveChoice(g *Game, req ActionRequest) (*ActionRecord, error
 		if staged == nil || staged.Kind != "activation" || option.TargetUnitID == "" {
 			return nil, errors.New("Stone Gaze staged state is missing")
 		}
+		attacker, attackerOK := findUnit(g, staged.ActiveUnitID)
 		target, ok := findUnit(g, option.TargetUnitID)
-		if !ok {
-			return nil, errors.New("Stone Gaze target no longer exists")
+		if !attackerOK || !ok {
+			return nil, errors.New("Stone Gaze units no longer exist")
 		}
 		roll := rollD10(g)
 		hit := roll < activationTarget(*target)
@@ -827,7 +828,10 @@ func (e *Engine) resolveChoice(g *Game, req ActionRequest) (*ActionRecord, error
 		if hit {
 			hits := applyHitsToUnit(target, 1)
 			result["casualties"] = hits.Casualties
-			removeUnitIfNoActiveMinis(target)
+			resolution := e.resolveHitConsequences(g, attacker, target, hits, false, false)
+			result["moraleTests"] = resolution.MoraleTests
+			result["brokenUnits"] = resolution.BrokenUnits
+			result["targetRemoved"] = resolution.TargetRemoved
 		}
 		messages = append(messages, fmt.Sprintf("%s rolled %d for Stone Gaze against Activation %d; hit=%t.", target.ID, roll, activationTarget(*target), hit))
 		g.PendingChoice = nil
@@ -1861,10 +1865,31 @@ func (e *Engine) finishShootResult(g *Game, attacker, target *Unit, result *Shoo
 		hitResult = applyHitsToUnit(target, result.Hits)
 	}
 	result.Casualties = hitResult.Casualties
+	resolution := e.resolveHitConsequences(g, attacker, target, hitResult, true, forceMorale)
+	result.MoraleTests = resolution.MoraleTests
+	result.BrokenUnits = resolution.BrokenUnits
+	result.TargetRemoved = resolution.TargetRemoved
+}
+
+type hitResolution struct {
+	MoraleTests   []MoraleTestResult
+	BrokenUnits   []string
+	TargetRemoved bool
+}
+
+func (e *Engine) resolveHitConsequences(g *Game, attacker, target *Unit, hits hitApplication, shooting, forceMorale bool) hitResolution {
+	var result hitResolution
 	removeUnitIfNoActiveMinis(target)
 	moraleTested := moraleTestedThisRound(g)
-	if (forceMorale || moraleRequired(*target, hitResult)) && activeMiniCount(*target) > 0 {
-		if morale, ok := e.resolveShootingMoraleOnce(g, target, moraleTested, *attacker); ok {
+	if (forceMorale || moraleRequired(*target, hits)) && activeMiniCount(*target) > 0 {
+		var morale MoraleTestResult
+		var ok bool
+		if shooting {
+			morale, ok = e.resolveShootingMoraleOnce(g, target, moraleTested, *attacker)
+		} else {
+			morale, ok = e.resolveMoraleOnce(g, target, false, moraleTested, *attacker)
+		}
+		if ok {
 			result.MoraleTests = append(result.MoraleTests, morale)
 		}
 	}
@@ -1876,6 +1901,7 @@ func (e *Engine) finishShootResult(g *Game, attacker, target *Unit, result *Shoo
 		result.BrokenUnits = appendUniqueString(result.BrokenUnits, target.ID)
 	}
 	result.TargetRemoved = target.Broken || !target.Placed || activeMiniCount(*target) == 0
+	return result
 }
 
 func legalShootTarget(g *Game, attacker, target Unit, act *Activation) (ShootTarget, error) {
@@ -3561,6 +3587,7 @@ func markMoraleTestsInResult(tested map[string]bool, result any) {
 	markMoraleTestsInCombat(tested, value["shooting"])
 	markMoraleTestsInCombat(tested, value["combat"])
 	markMoraleTestsInCombat(tested, value["fireBreath"])
+	markMoraleTestSlice(tested, value["moraleTests"])
 	if rounds, ok := value["combatRounds"].([]CombatRoundResult); ok {
 		for _, round := range rounds {
 			markMoraleTestsInCombat(tested, round)
@@ -3577,13 +3604,9 @@ func markMoraleTestsInResult(tested map[string]bool, result any) {
 func markMoraleTestsInCombat(tested map[string]bool, combat any) {
 	switch value := combat.(type) {
 	case CombatRoundResult:
-		for _, morale := range value.MoraleTests {
-			tested[morale.UnitID] = true
-		}
+		markMoraleTestSlice(tested, value.MoraleTests)
 	case ShootResult:
-		for _, morale := range value.MoraleTests {
-			tested[morale.UnitID] = true
-		}
+		markMoraleTestSlice(tested, value.MoraleTests)
 	case *CombatRoundResult:
 		if value != nil {
 			markMoraleTestsInCombat(tested, *value)
@@ -3600,11 +3623,20 @@ func markMoraleTestsInCombat(tested map[string]bool, combat any) {
 		if nested, ok := value["combat"]; ok {
 			markMoraleTestsInCombat(tested, nested)
 		}
-		tests, ok := value["moraleTests"].([]any)
-		if !ok {
-			return
+		markMoraleTestSlice(tested, value["moraleTests"])
+	}
+}
+
+func markMoraleTestSlice(tested map[string]bool, tests any) {
+	switch values := tests.(type) {
+	case []MoraleTestResult:
+		for _, morale := range values {
+			if morale.UnitID != "" {
+				tested[morale.UnitID] = true
+			}
 		}
-		for _, test := range tests {
+	case []any:
+		for _, test := range values {
 			morale, ok := test.(map[string]any)
 			if !ok {
 				continue

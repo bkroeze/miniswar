@@ -2554,6 +2554,59 @@ func TestStoneGazeAndRegenerateTriggerOnFailedActivationAndBlockActions(t *testi
 	}
 }
 
+func TestStoneGazeMoraleCarriesIntoResumedCombat(t *testing.T) {
+	engine := NewEngine(27)
+	g, err := engine.NewGame(Setup{
+		Player1: UnitSetup{
+			BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Name: "Gorgon",
+			Stats: UnitStats{A: 20, D: 100, CD: 1, H: 20}, Special: []string{"Stone Gaze"},
+		},
+		Player2: UnitSetup{
+			BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Name: "Target",
+			Stats: UnitStats{A: 20, D: 1, CD: 1, H: 20},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Phase = "awaiting_activation"
+	g.ActivePlayer = 1
+	g.Units[0].Placed = true
+	g.Units[0].X, g.Units[0].Y, g.Units[0].FacingDeg = 100, 100, 0
+	g.Units[0].ActivationNumber = 20
+	setMiniHealth(&g.Units[0], 20)
+	g.Units[1].Placed = true
+	g.Units[1].X, g.Units[1].Y, g.Units[1].FacingDeg = 100, 75, 180
+	setMiniHealth(&g.Units[1], 20)
+	g.Engagements = []CombatEngagement{{
+		ID: "stone-combat", AttackerUnitID: "u1", DefenderUnitID: "u2", DefenderFace: CombatFaceFront,
+		Round: 1, CreatedActionIndex: -1, Active: true,
+	}}
+	if _, _, err := engine.Activate(g, ActivateRequest{PlayerID: 1, UnitID: "u1"}); err != nil {
+		t.Fatal(err)
+	}
+	resolve, err := engine.ApplyAction(g, ActionRequest{
+		PlayerID: 1, UnitID: "u1", Type: ActionResolveChoice, Choice: g.PendingChoice.Options[0].ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := resolve.Result.(map[string]any)
+	stoneMorale := result["moraleTests"].([]MoraleTestResult)
+	combats := result["combatRounds"].([]CombatRoundResult)
+	if len(stoneMorale) != 1 || stoneMorale[0].UnitID != "u2" || len(combats) != 1 {
+		t.Fatalf("Stone Gaze/resumed combat feedback = morale %+v combats %+v", stoneMorale, combats)
+	}
+	for _, morale := range combats[0].MoraleTests {
+		if morale.UnitID == "u2" {
+			t.Fatalf("resumed combat repeated Stone Gaze morale test: %+v", combats[0].MoraleTests)
+		}
+	}
+	if !g.Units[1].Disordered || g.Units[1].Broken {
+		t.Fatalf("target took morale more than once: %+v", g.Units[1])
+	}
+}
+
 func TestCombatShieldingChoiceAndWildChargeResponseAreStagedAndReplaySafe(t *testing.T) {
 	engine := NewEngine(18)
 	attacker := formationUnit("a", 1, 100, 100, 0, 2)

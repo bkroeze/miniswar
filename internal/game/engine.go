@@ -1002,7 +1002,7 @@ func (e *Engine) resumeStagedCombatAfterChoice(g *Game, staged *StagedResolution
 
 func (e *Engine) resumeCombatSequence(g *Game, unitID string, actionIndex int, offerPrimaryCommand bool, result *map[string]any, messages *[]string) {
 	if g.PendingCombatChoice == nil && g.PendingChoice == nil {
-		combats := e.resolveCombatsForUnit(g, unitID, actionIndex)
+		combats := e.resolveCombatsForUnit(g, unitID, actionIndex, *result)
 		if len(combats) > 0 {
 			existing, _ := (*result)["combatRounds"].([]CombatRoundResult)
 			(*result)["combatRounds"] = append(existing, combats...)
@@ -2996,9 +2996,12 @@ func combatPoseValid(unit Unit, defenderID string, battlemap Battlemap, units []
 	return true
 }
 
-func (e *Engine) resolveCombatsForUnit(g *Game, unitID string, actionIndex int) []CombatRoundResult {
+func (e *Engine) resolveCombatsForUnit(g *Game, unitID string, actionIndex int, currentResults ...any) []CombatRoundResult {
 	var results []CombatRoundResult
 	moraleTested := moraleTestedThisRound(g)
+	for _, result := range currentResults {
+		markMoraleTestsInResult(moraleTested, result)
+	}
 	for _, engagement := range g.Engagements {
 		if !engagement.Active {
 			continue

@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Armies - Miniswar</title>
-  <link rel="stylesheet" href="/static/app.css">
-  <script defer src="/static/app.js"></script>
+  <link rel="stylesheet" href="/static/app.css?v=rules-ui-20260714">
+  <script defer src="/static/app.js?v=rules-ui-20260714"></script>
   <script defer src="/static/alpine.min.js"></script>
 </head>
 <body x-data="armiesManager" x-init="initArmies()">
@@ -113,7 +113,8 @@
             <li>
               <div>
                 <strong x-text="line.catalogUnit.unitName"></strong>
-                <small x-text="`${linePoints(line)} pts (${line.catalogUnit.pts} each) - ${line.catalogUnit.base}`"></small>
+                <small x-text="`${lineCountLabel(line)} · ${line.catalogUnit.pts} pts each · ${linePoints(line)} pts total · ${line.catalogUnit.base}`"></small>
+                <small class="attachment-status" x-show="attachmentKind(line)" x-text="attachmentStatusLabel(line)"></small>
               </div>
               <label x-show="mode === 'template'">Default Moniker
                 <input x-model="line.defaultMoniker" @change="saveLine(line)">
@@ -121,8 +122,16 @@
               <label x-show="mode === 'army'">Moniker
                 <input x-model="line.moniker" @change="saveLine(line)">
               </label>
-              <label>Minis
-                <input type="number" min="1" x-model.number="line.miniCount" @input="syncSelectedListSummary()" @change="saveLine(line)">
+              <label x-show="attachmentKind(line)"><span x-text="`${attachmentKind(line)} attachment`"></span>
+                <select x-model="line.attachedToUnitId" x-effect="$nextTick(() => { $el.value = line.attachedToUnitId || '' })" @change="line.miniCount = line.attachedToUnitId ? 1 : line.miniCount; saveLine(line)">
+                  <option value="">Standalone unit</option>
+                  <template x-for="parent in attachmentParentOptions(line)" :key="parent.id">
+                    <option :value="parent.id" x-text="`${lineDisplayName(parent)} · ${parent.catalogUnit.nation} · ${parent.id}`"></option>
+                  </template>
+                </select>
+              </label>
+              <label>Figures
+                <input type="number" min="1" :max="line.attachedToUnitId ? 1 : null" :disabled="Boolean(line.attachedToUnitId)" x-model.number="line.miniCount" @input="syncSelectedListSummary()" @change="saveLine(line)">
               </label>
               <label x-show="mode === 'army'">HP
                 <input type="number" min="0" :max="line.maxHealth" x-model.number="line.currentHealth" @change="saveLine(line)">
@@ -131,6 +140,14 @@
             </li>
           </template>
         </ol>
+        <section class="feedback-panel" x-show="messages.length" aria-live="polite">
+          <h2>Feedback</h2>
+          <ol class="messages">
+            <template x-for="message in messages" :key="message">
+              <li x-text="message"></li>
+            </template>
+          </ol>
+        </section>
       </section>
     </template>
   </main>

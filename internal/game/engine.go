@@ -7,6 +7,7 @@ import (
 	"math"
 	"math/rand"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -100,7 +101,7 @@ func validateTerrainZone(terrain TerrainZone, battlemap Battlemap) error {
 		return errors.New("terrain id is required")
 	}
 	switch terrain.Type {
-	case TerrainRough, TerrainImpassable, TerrainPath, TerrainPassableObstacle:
+	case TerrainRough, TerrainWater, TerrainImpassable, TerrainPath, TerrainPassableObstacle:
 	default:
 		return fmt.Errorf("unsupported terrain type %q", terrain.Type)
 	}
@@ -163,7 +164,7 @@ func (e *Engine) NewGame(setup Setup) (*Game, error) {
 		if name == "" {
 			name = fmt.Sprintf("Player 1 Unit %d", i+1)
 		}
-		unit, err := newUnit(1, playerUnitID(1, i), name, unitSetup, 5, 0, 0, 0)
+		unit, err := newUnit(1, playerUnitID(1, i), name, unitSetup, setupActivationNumber(unitSetup, 5), 0, 0, 0)
 		if err != nil {
 			return nil, fmt.Errorf("player1 unit %d: %w", i+1, err)
 		}
@@ -174,7 +175,7 @@ func (e *Engine) NewGame(setup Setup) (*Game, error) {
 		if name == "" {
 			name = fmt.Sprintf("Player 2 Unit %d", i+1)
 		}
-		unit, err := newUnit(2, playerUnitID(2, i), name, unitSetup, 4, 0, 0, 180)
+		unit, err := newUnit(2, playerUnitID(2, i), name, unitSetup, setupActivationNumber(unitSetup, 4), 0, 0, 180)
 		if err != nil {
 			return nil, fmt.Errorf("player2 unit %d: %w", i+1, err)
 		}
@@ -217,15 +218,26 @@ func playerUnitID(playerID, index int) string {
 	return fmt.Sprintf("p%d-u%d", playerID, index+1)
 }
 
+func setupActivationNumber(setup UnitSetup, fallback int) int {
+	if setup.Stats.A != 0 {
+		return setup.Stats.A
+	}
+	return fallback
+}
+
 func newUnit(player int, id, name string, setup UnitSetup, activation, x, y, facing int) (Unit, error) {
 	base, ok := Base(setup.BaseWidthMM, setup.BaseDepthMM)
 	if !ok {
 		return Unit{}, errors.New("unsupported base size")
 	}
-	if setup.Count < 1 || setup.Count > base.MaxMinis {
-		return Unit{}, fmt.Errorf("count must be between 1 and %d", base.MaxMinis)
+	total := setup.Count + len(setup.Attachments)
+	if setup.Count < 0 || total < 1 || total > base.MaxMinis {
+		if len(setup.Attachments) == 0 {
+			return Unit{}, fmt.Errorf("count must be between 1 and %d", base.MaxMinis)
+		}
+		return Unit{}, fmt.Errorf("ordinary count plus attachments must be between 1 and %d", base.MaxMinis)
 	}
-	if ((base.WidthMM == 50 && base.DepthMM == 100) || (base.WidthMM == 100 && base.DepthMM == 50)) && setup.Count != 1 {
+	if ((base.WidthMM == 50 && base.DepthMM == 100) || (base.WidthMM == 100 && base.DepthMM == 50)) && total != 1 {
 		return Unit{}, errors.New("large artillery and monster bases must be a unit of 1")
 	}
 	unit := Unit{
@@ -233,6 +245,8 @@ func newUnit(player int, id, name string, setup UnitSetup, activation, x, y, fac
 		PlayerID:         player,
 		Name:             name,
 		CatalogUnitID:    setup.CatalogUnitID,
+		Nation:           setup.Nation,
+		Race:             setup.Race,
 		ArmyID:           setup.ArmyID,
 		ArmyUnitID:       setup.ArmyUnitID,
 		MaxHealth:        setup.MaxHealth,
@@ -248,7 +262,24 @@ func newUnit(player int, id, name string, setup UnitSetup, activation, x, y, fac
 		Y:                float64(y),
 		FacingDeg:        normalizeDeg(facing),
 	}
-	unit.Minis = layoutMinis(unit, setup.Count)
+	unit.Minis = layoutMinis(unit, setup.Count, setup.Attachments)
+	if hasSpecialAbility(unit, "Monster") && total != 1 {
+		return Unit{}, errors.New("Monster units must contain exactly one figure")
+	}
+	for _, mini := range unit.Minis {
+		if !mini.IsAttachment {
+			continue
+		}
+		hasChampion := miniHasAbility(mini, "Champion")
+		hasCommand := miniHasAbility(mini, "Command")
+		if !hasChampion && !hasCommand {
+			return Unit{}, errors.New("attachments must have Champion or Command")
+		}
+		if hasChampion && !hasCommand && canonicalRuleName(unit.Race) != canonicalRuleName(mini.Race) {
+			return Unit{}, errors.New("Champion attachments must have the same race as their unit")
+		}
+	}
+	electOfficer(&unit)
 	return unit, nil
 }
 
@@ -259,30 +290,120 @@ func movementLimitMM(stats UnitStats) int {
 	return MovementLimitMM
 }
 
-func layoutMinis(unit Unit, count int) []Mini {
-	minis := make([]Mini, 0, count)
-	frontRankCount := min(count, unit.Base.PerRank)
+func layoutMinis(unit Unit, count int, attachmentSets ...[]MiniSetup) []Mini {
+	var attachments []MiniSetup
+	if len(attachmentSets) > 0 {
+		attachments = attachmentSets[0]
+	}
+	total := count + len(attachments)
+	minis := make([]Mini, 0, total)
+	frontRankCount := min(total, unit.Base.PerRank)
 	officerFile := max(0, (frontRankCount-1)/2)
-	for i := 0; i < count; i++ {
+	for i := range total {
 		rank := i / unit.Base.PerRank
 		file := i % unit.Base.PerRank
-		health := miniStartingHealth(unit)
-		minis = append(minis, Mini{
-			Key:             fmt.Sprintf("p%d-%s-m%02d", unit.PlayerID, unit.ID, i+1),
-			UnitID:          unit.ID,
-			Index:           i + 1,
-			Rank:            rank,
-			File:            file,
-			RelX:            float64(file * unit.Base.WidthMM),
-			RelY:            float64(rank * unit.Base.DepthMM),
-			WidthMM:         unit.Base.WidthMM,
-			DepthMM:         unit.Base.DepthMM,
-			IsOfficer:       rank == 0 && file == officerFile,
-			HealthRemaining: health,
-			Removed:         health <= 0,
-		})
+		mini := Mini{
+			Key:           fmt.Sprintf("p%d-%s-m%02d", unit.PlayerID, unit.ID, i+1),
+			UnitID:        unit.ID,
+			Index:         i + 1,
+			Rank:          rank,
+			File:          file,
+			RelX:          float64(file * unit.Base.WidthMM),
+			RelY:          float64(rank * unit.Base.DepthMM),
+			WidthMM:       unit.Base.WidthMM,
+			DepthMM:       unit.Base.DepthMM,
+			Name:          unit.Name,
+			IsOfficer:     i < count && rank == 0 && file == officerFile,
+			CatalogUnitID: unit.CatalogUnitID,
+			Nation:        unit.Nation,
+			Race:          unit.Race,
+			ArmyUnitID:    unit.ArmyUnitID,
+			MaxHealth:     miniMaxHealth(unit),
+			Stats:         unit.Stats,
+			Special:       slices.Clone(unit.Special),
+			Equipment:     slices.Clone(unit.Equipment),
+		}
+		currentHealth := unit.CurrentHealth
+		currentHealthSet := unit.CurrentHealthSet
+		if i >= count {
+			attachment := attachments[i-count]
+			mini.IsAttachment = true
+			mini.Name = attachment.Name
+			mini.CatalogUnitID = attachment.CatalogUnitID
+			mini.Nation = attachment.Nation
+			mini.Race = attachment.Race
+			mini.ArmyUnitID = attachment.ArmyUnitID
+			mini.MaxHealth = attachment.MaxHealth
+			mini.Stats = attachment.Stats
+			mini.Special = slices.Clone(attachment.Special)
+			mini.Equipment = slices.Clone(attachment.Equipment)
+			currentHealth = attachment.CurrentHealth
+			currentHealthSet = attachment.CurrentHealthSet
+			if attachment.ArmyUnitID != "" {
+				keyPart := strings.NewReplacer(" ", "-", "/", "-", "_", "-").Replace(strings.ToLower(attachment.ArmyUnitID))
+				mini.Key = fmt.Sprintf("p%d-%s-a-%s", unit.PlayerID, unit.ID, keyPart)
+			}
+		}
+		maxHealth := miniProfileMaxHealth(unit, mini)
+		if currentHealthSet && currentHealth <= 0 {
+			mini.HealthRemaining = 0
+		} else if currentHealth > 0 {
+			mini.HealthRemaining = min(currentHealth, maxHealth)
+		} else {
+			mini.HealthRemaining = maxHealth
+		}
+		mini.Removed = mini.HealthRemaining <= 0
+		minis = append(minis, mini)
 	}
 	return minis
+}
+
+func electOfficer(unit *Unit) {
+	for i := range unit.Minis {
+		unit.Minis[i].IsOfficer = false
+		unit.Minis[i].IsTemporaryOfficer = false
+	}
+	bestChampion := -1
+	bestCommander := -1
+	for i := range unit.Minis {
+		mini := unit.Minis[i]
+		if mini.Removed || miniHealth(*unit, mini) <= 0 {
+			continue
+		}
+		if miniHasAbility(mini, "Champion") && (bestChampion < 0 || mini.Stats.Pts > unit.Minis[bestChampion].Stats.Pts) {
+			bestChampion = i
+		}
+		if miniAbilityLevel(mini, "Command") > 0 && (bestCommander < 0 || mini.Stats.Pts > unit.Minis[bestCommander].Stats.Pts) {
+			bestCommander = i
+		}
+	}
+	// An attached commander must be the officer; a Champion replaces only the
+	// ordinary officer when no commander is present.
+	officer := bestCommander
+	if officer < 0 {
+		officer = bestChampion
+	}
+	frontCount := min(activeMiniCount(*unit), unit.Base.PerRank)
+	officerFile := max(0, (frontCount-1)/2)
+	officerPosition := -1
+	for i := range unit.Minis {
+		if !unit.Minis[i].Removed && miniHealth(*unit, unit.Minis[i]) > 0 && unit.Minis[i].Rank == 0 && unit.Minis[i].File == officerFile {
+			officerPosition = i
+			break
+		}
+	}
+	if officer < 0 {
+		officer = officerPosition
+	}
+	if officer < 0 {
+		officer = nextHitMiniIndex(*unit)
+	}
+	if officer >= 0 {
+		if officerPosition >= 0 && officerPosition != officer {
+			swapMiniPositions(&unit.Minis[officer], &unit.Minis[officerPosition])
+		}
+		unit.Minis[officer].IsOfficer = true
+	}
 }
 
 func cloneUnit(unit Unit) Unit {
@@ -354,8 +475,12 @@ func (e *Engine) PlaceUnit(g *Game, req PlacementRequest) (*ActionRecord, error)
 }
 
 func (e *Engine) Activate(g *Game, req ActivateRequest) (*ActionRecord, []int, error) {
-	if g.PendingCombatChoice != nil {
-		return nil, nil, errors.New("resolve the pending combat choice before activating")
+	return e.activateUnit(g, req, false)
+}
+
+func (e *Engine) activateUnit(g *Game, req ActivateRequest, commandFollowUp bool) (*ActionRecord, []int, error) {
+	if g.PendingCombatChoice != nil || g.PendingChoice != nil {
+		return nil, nil, errors.New("resolve the pending choice before activating")
 	}
 	if g.Phase == "complete" {
 		return nil, nil, errors.New("game is complete")
@@ -366,12 +491,15 @@ func (e *Engine) Activate(g *Game, req ActivateRequest) (*ActionRecord, []int, e
 	if g.CurrentActivation != nil {
 		return nil, nil, errors.New("current unit still has actions remaining")
 	}
-	if req.PlayerID != g.ActivePlayer {
+	if !commandFollowUp && req.PlayerID != g.ActivePlayer {
 		return nil, nil, fmt.Errorf("player %d is active", g.ActivePlayer)
 	}
 	unit, ok := findUnit(g, req.UnitID)
 	if !ok || unit.PlayerID != req.PlayerID {
 		return nil, nil, errors.New("unit does not belong to active player")
+	}
+	if commandFollowUp && (g.CommandChain == nil || req.PlayerID != g.CommandChainPlayer()) {
+		return nil, nil, errors.New("invalid Command follow-up activation")
 	}
 	if unit.Broken {
 		return nil, nil, errors.New("broken units cannot activate")
@@ -382,12 +510,20 @@ func (e *Engine) Activate(g *Game, req ActivateRequest) (*ActionRecord, []int, e
 	if unitActivatedThisRound(g, req.UnitID) {
 		return nil, nil, errors.New("unit has already activated this round")
 	}
-	target := unit.ActivationNumber
+	if commandFollowUp && hasSpecialAbility(*unit, "Monster") {
+		return nil, nil, errors.New("Monster units cannot be activated by Command")
+	}
+	target := activationTarget(*unit)
 	if unit.Disordered {
 		target++
 	}
-	roll := []int{rollD10(g), rollD10(g)}
-	success := roll[0] >= target || roll[1] >= target
+	diceCount := activationDiceCount(g, *unit)
+	roll := make([]int, diceCount)
+	success := false
+	for i := range diceCount {
+		roll[i] = rollD10(g)
+		success = success || roll[i] >= target
+	}
 	actions := 1
 	if success {
 		actions = 2
@@ -404,9 +540,12 @@ func (e *Engine) Activate(g *Game, req ActivateRequest) (*ActionRecord, []int, e
 		LimitedToSimpleAction: success && wasDisordered,
 		ActionsRemaining:      actions,
 		Roll:                  roll,
+		TargetNumber:          target,
+		IsCommandFollowUp:     commandFollowUp,
 	}
+	unit.LastActivatedRound = g.Round
 	g.Phase = "activated"
-	messages := []string{fmt.Sprintf("%s rolled %d and %d against activation %d", unit.Name, roll[0], roll[1], target)}
+	messages := []string{fmt.Sprintf("%s rolled %v against activation %d", unit.Name, roll, target)}
 	if success {
 		messages = append(messages, "Activation succeeded; two actions available.")
 		if wasDisordered {
@@ -415,19 +554,37 @@ func (e *Engine) Activate(g *Game, req ActivateRequest) (*ActionRecord, []int, e
 	} else {
 		messages = append(messages, "Activation failed; one simple action available.")
 	}
-	result := map[string]any{"success": success, "roll": roll, "target": target}
+	result := map[string]any{"success": success, "roll": roll, "target": target, "diceCount": diceCount}
 	if wasDisordered {
 		result["wasDisordered"] = true
 		result["disorderCleared"] = success
 	}
-	combatResults := e.resolveCombatsForUnit(g, req.UnitID, len(g.ActionHistory))
-	if len(combatResults) > 0 {
-		result["combatRounds"] = combatResults
-		for _, combat := range combatResults {
-			messages = append(messages, combatMessages(combat)...)
+	healing := regenerateActivatedFigures(unit)
+	if len(healing) > 0 {
+		result["regenerated"] = healing
+		for miniKey, amount := range healing {
+			messages = append(messages, fmt.Sprintf("%s regenerated %d Health.", miniKey, amount))
 		}
-		if g.PendingCombatChoice != nil {
-			g.Phase = "pending_combat_choice"
+	}
+	if offerStoneGazeChoice(g, *unit, req, len(g.ActionHistory)) {
+		result["pendingChoice"] = g.PendingChoice
+		messages = append(messages, "Stone Gaze requires an enemy target choice.")
+	} else {
+		combatResults := e.resolveCombatsForUnit(g, req.UnitID, len(g.ActionHistory))
+		if len(combatResults) > 0 {
+			result["combatRounds"] = combatResults
+			for _, combat := range combatResults {
+				messages = append(messages, combatMessages(combat)...)
+			}
+			if g.PendingCombatChoice != nil {
+				g.Phase = "pending_combat_choice"
+			}
+		}
+		if success && !commandFollowUp && g.PendingCombatChoice == nil && g.PendingChoice == nil {
+			if offerCommandChoice(g, *unit) {
+				result["pendingChoice"] = g.PendingChoice
+				messages = append(messages, "Command may activate a nearby friendly unit.")
+			}
 		}
 	}
 	settleCurrentActivationAfterCombat(g, req.UnitID)
@@ -438,15 +595,31 @@ func (e *Engine) Activate(g *Game, req ActivateRequest) (*ActionRecord, []int, e
 	return &rec, roll, nil
 }
 
+func (g *Game) CommandChainPlayer() int {
+	if g.CommandChain == nil {
+		return 0
+	}
+	if root, ok := findUnit(g, g.CommandChain.RootUnitID); ok {
+		return root.PlayerID
+	}
+	return 0
+}
+
 func (e *Engine) ApplyAction(g *Game, req ActionRequest) (*ActionRecord, error) {
 	if g.Phase == "complete" {
 		return nil, errors.New("game is complete")
+	}
+	if req.Type == ActionResolveChoice {
+		return e.resolveChoice(g, req)
 	}
 	if req.Type == ActionCombatPushback {
 		return e.applyCombatChoice(g, req)
 	}
 	if g.PendingCombatChoice != nil {
 		return nil, errors.New("resolve the pending combat choice before taking another action")
+	}
+	if g.PendingChoice != nil {
+		return nil, errors.New("resolve the pending choice before taking another action")
 	}
 	if g.Phase == "setup" {
 		return nil, errors.New("finish unit placement before taking actions")
@@ -473,6 +646,9 @@ func (e *Engine) ApplyAction(g *Game, req ActionRequest) (*ActionRecord, error) 
 	result := map[string]any{}
 	switch req.Type {
 	case ActionMove:
+		if hasSpecialAbility(*unit, "Artillery") && artilleryShotThisActivation(*act) {
+			return nil, errors.New("Artillery cannot move after shooting in the same activation")
+		}
 		moveResult, err := e.applyMove(g, unit, act, req, len(g.ActionHistory))
 		if err != nil {
 			return nil, err
@@ -515,12 +691,49 @@ func (e *Engine) ApplyAction(g *Game, req ActionRequest) (*ActionRecord, error) 
 		*unit = candidate
 		messages = append(messages, "About face completed.")
 	case ActionShoot:
+		if hasSpecialAbility(*unit, "Artillery") && act.MovesTaken > 0 {
+			return nil, errors.New("Artillery cannot shoot after moving in the same activation")
+		}
 		shootResult, err := e.applyShoot(g, unit, act, req)
 		if err != nil {
 			return nil, err
 		}
 		result["shooting"] = shootResult
-		messages = append(messages, shootingMessages(shootResult)...)
+		if g.PendingChoice != nil {
+			result["pendingChoice"] = g.PendingChoice
+			messages = append(messages, fmt.Sprintf("Choice required: %s.", g.PendingChoice.Prompt))
+		} else {
+			messages = append(messages, shootingMessages(shootResult)...)
+			if message := completeGameIfWon(g); message != "" {
+				messages = append(messages, message)
+			}
+		}
+	case ActionDiscorporate:
+		teleport, err := applyDiscorporate(g, unit, act, req)
+		if err != nil {
+			return nil, err
+		}
+		result["discorporate"] = teleport
+		messages = append(messages, fmt.Sprintf("%s discorporated %.0fmm.", unit.Name, teleport.DistanceMM))
+	case ActionFireBreath:
+		breath, err := e.applyFireBreath(g, unit, act, req)
+		if err != nil {
+			return nil, err
+		}
+		result["fireBreath"] = breath
+		messages = append(messages, shootingMessages(breath)...)
+		if g.PendingChoice == nil {
+			if message := completeGameIfWon(g); message != "" {
+				messages = append(messages, message)
+			}
+		}
+	case ActionPoisonousBreath:
+		breath, err := e.applyPoisonousBreath(g, unit, act, req)
+		if err != nil {
+			return nil, err
+		}
+		result["poisonousBreath"] = breath
+		messages = append(messages, fmt.Sprintf("Poisonous Breath targeted %s: rolls %v caused %d hit(s); poisoned through round %d.", breath.TargetUnitID, breath.Rolls, breath.Hits, g.Round))
 		if message := completeGameIfWon(g); message != "" {
 			messages = append(messages, message)
 		}
@@ -532,18 +745,16 @@ func (e *Engine) ApplyAction(g *Game, req ActionRequest) (*ActionRecord, error) 
 		return nil, errors.New("unsupported phase 1 action")
 	}
 
-	if g.CurrentActivation != nil {
+	if g.CurrentActivation != nil && g.PendingChoice == nil {
 		act.ActionsRemaining--
 		if req.Type == ActionMove {
 			act.MovesTaken++
 		}
-		if req.Type == ActionShoot {
+		if req.Type == ActionShoot || req.Type == ActionFireBreath || req.Type == ActionPoisonousBreath {
 			act.ShotsTaken++
 		}
 		if act.ActionsRemaining == 0 && g.PendingCombatChoice == nil {
-			g.CurrentActivation = nil
-			g.Phase = "awaiting_activation"
-			advanceTurn(g)
+			finishCurrentActivation(g)
 		}
 	}
 	if len(result) == 0 {
@@ -551,6 +762,321 @@ func (e *Engine) ApplyAction(g *Game, req ActionRequest) (*ActionRecord, error) 
 	}
 	rec := g.appendRecord(req.Type, req.PlayerID, req.UnitID, req, result, messages)
 	return &rec, nil
+}
+func (e *Engine) resolveChoice(g *Game, req ActionRequest) (*ActionRecord, error) {
+	pending := g.PendingChoice
+	if pending == nil {
+		return nil, errors.New("no pending choice")
+	}
+	if req.PlayerID != pending.PlayerID {
+		return nil, errors.New("pending choice belongs to another player")
+	}
+	var option *ChoiceOption
+	for i := range pending.Options {
+		if pending.Options[i].ID == req.Choice {
+			option = &pending.Options[i]
+			break
+		}
+	}
+	if option == nil {
+		return nil, errors.New("invalid pending choice option")
+	}
+	staged := g.StagedResolution
+	messages := []string{fmt.Sprintf("Resolved %s: %s.", pending.Kind, option.Label)}
+	result := map[string]any{"kind": pending.Kind, "choice": req.Choice, "option": *option}
+	switch pending.Kind {
+	case "command_activation":
+		if g.CommandChain == nil {
+			return nil, errors.New("Command chain state is missing")
+		}
+		if req.Choice == ChoiceDecline {
+			g.PendingChoice = nil
+			if g.CurrentActivation == nil {
+				resumeCommandRoot(g)
+			} else {
+				g.CommandChain = nil
+				g.Phase = "activated"
+			}
+			rec := g.appendRecord(ActionResolveChoice, req.PlayerID, pending.UnitID, req, result, messages)
+			return &rec, nil
+		}
+		if option.TargetUnitID == "" {
+			return nil, errors.New("Command choice has no target unit")
+		}
+		if g.CurrentActivation != nil && len(g.CommandChain.SuspendedActivations) == 0 {
+			g.CommandChain.SuspendedActivations = append(g.CommandChain.SuspendedActivations, *g.CurrentActivation)
+		}
+		g.CurrentActivation = nil
+		g.PendingChoice = nil
+		g.CommandChain.Remaining--
+		g.CommandChain.ActivatedUnitIDs = append(g.CommandChain.ActivatedUnitIDs, option.TargetUnitID)
+		return e.activateCommandFollowUp(g, req.PlayerID, option.TargetUnitID, req, messages)
+	case "stone_gaze":
+		if staged == nil || staged.Kind != "activation" || option.TargetUnitID == "" {
+			return nil, errors.New("Stone Gaze staged state is missing")
+		}
+		target, ok := findUnit(g, option.TargetUnitID)
+		if !ok {
+			return nil, errors.New("Stone Gaze target no longer exists")
+		}
+		roll := rollD10(g)
+		hit := roll < activationTarget(*target)
+		result["roll"] = roll
+		result["targetNumber"] = activationTarget(*target)
+		result["hit"] = hit
+		if hit {
+			hits := applyHitsToUnit(target, 1)
+			result["casualties"] = hits.Casualties
+			removeUnitIfNoActiveMinis(target)
+		}
+		messages = append(messages, fmt.Sprintf("%s rolled %d for Stone Gaze against Activation %d; hit=%t.", target.ID, roll, activationTarget(*target), hit))
+		g.PendingChoice = nil
+		g.StagedResolution = nil
+		e.resumeActivationAfterTrigger(g, staged.ActiveUnitID, &result, &messages)
+	case "shielding_shoot":
+		if staged == nil || staged.Kind != "shoot" || option.Value == nil {
+			return nil, errors.New("shooting staged state is missing")
+		}
+		level := *option.Value
+		action := staged.Request
+		action.ShieldingLevel = &level
+		g.PendingChoice = nil
+		g.StagedResolution = nil
+		attacker, ok := findUnit(g, action.UnitID)
+		if !ok || g.CurrentActivation == nil {
+			return nil, errors.New("shooting attacker is no longer active")
+		}
+		shoot, err := e.applyShoot(g, attacker, g.CurrentActivation, action)
+		if err != nil {
+			return nil, err
+		}
+		result["shooting"] = shoot
+		if g.PendingChoice == nil {
+			messages = append(messages, shootingMessages(shoot)...)
+			consumeStagedRangedAction(g)
+		} else {
+			result["pendingChoice"] = g.PendingChoice
+		}
+	case "shielding_combat":
+		if staged == nil || staged.Kind != "combat" || staged.Engagement == nil || option.Value == nil {
+			return nil, errors.New("combat staged state is missing")
+		}
+		level := *option.Value
+		g.PendingChoice = nil
+		g.StagedResolution = nil
+		combat := e.resolveCombatRoundWithShielding(g, *staged.Engagement, staged.ActionIndex, staged.ActiveUnitID, nil, level)
+		result["combat"] = combat
+		if g.PendingChoice == nil {
+			messages = append(messages, combatMessages(combat)...)
+			e.resumeStagedCombatAfterChoice(g, staged, &result, &messages)
+		} else {
+			result["pendingChoice"] = g.PendingChoice
+		}
+	case "wild_charge", "wild_charge_response":
+		if staged == nil || staged.Kind != "combat" || staged.Combat == nil || staged.Engagement == nil {
+			return nil, errors.New("Wild Charge staged state is missing")
+		}
+		combat := *staged.Combat
+		g.PendingChoice = nil
+		g.StagedResolution = nil
+		if req.Choice != ChoiceDecline {
+			if option.DieIndex == nil {
+				return nil, errors.New("Wild Charge reroll option has no die index")
+			}
+			side := &combat.Attacker
+			if pending.UnitID == combat.Defender.UnitID {
+				side = &combat.Defender
+			}
+			if err := rerollCombatDie(g, side, *option.DieIndex); err != nil {
+				return nil, err
+			}
+			result["rerolledDieIndex"] = *option.DieIndex
+			if pending.Kind == "wild_charge" {
+				if g.CurrentActivation != nil {
+					g.CurrentActivation.UsedSpecialAbilities = append(g.CurrentActivation.UsedSpecialAbilities, "wildcharge")
+				}
+				opponent := &combat.Attacker
+				if side.UnitID == combat.Attacker.UnitID {
+					opponent = &combat.Defender
+				}
+				options := []ChoiceOption{{ID: ChoiceDecline, Label: "Keep all rolls"}}
+				for _, die := range opponent.Dice {
+					index := die.Index
+					options = append(options, ChoiceOption{ID: fmt.Sprintf("reroll:%d", die.Index), Label: fmt.Sprintf("Reroll %s die %d (%d)", die.Kind, die.Index+1, die.Value), DieIndex: &index})
+				}
+				g.PendingChoice = &PendingChoice{Kind: "wild_charge_response", PlayerID: opponent.PlayerID, UnitID: opponent.UnitID, Prompt: "Wild Charge was used; choose one Combat Die to reroll in response, or decline.", Options: options}
+				next := *staged
+				next.Stage = "wild_charge_response"
+				next.Combat = &combat
+				g.StagedResolution = &next
+				g.Phase = "pending_choice"
+				result["combat"] = combat
+				result["pendingChoice"] = g.PendingChoice
+				break
+			}
+		}
+		e.continueCombatResolution(g, *staged.Engagement, staged.ActionIndex, staged.ActiveUnitID, nil, &combat)
+		result["combat"] = combat
+		if g.PendingChoice == nil {
+			messages = append(messages, combatMessages(combat)...)
+			e.resumeStagedCombatAfterChoice(g, staged, &result, &messages)
+		} else {
+			result["pendingChoice"] = g.PendingChoice
+		}
+	case "champion_officer_target":
+		if staged == nil {
+			return nil, errors.New("Champion Die staged state is missing")
+		}
+		if staged.Combat != nil && staged.Engagement != nil {
+			combat := *staged.Combat
+			toOfficer := option.TargetMiniKey != ""
+			if staged.Stage == "champion_attacker" {
+				combat.Attacker.ChampionTargetOfficer = toOfficer
+			} else {
+				combat.Defender.ChampionTargetOfficer = toOfficer
+			}
+			g.PendingChoice = nil
+			g.StagedResolution = nil
+			e.continueCombatResolution(g, *staged.Engagement, staged.ActionIndex, staged.ActiveUnitID, nil, &combat)
+			result["combat"] = combat
+			if g.PendingChoice == nil {
+				messages = append(messages, combatMessages(combat)...)
+				e.resumeStagedCombatAfterChoice(g, staged, &result, &messages)
+			} else {
+				result["pendingChoice"] = g.PendingChoice
+			}
+			break
+		}
+		if staged.Shoot == nil {
+			return nil, errors.New("Champion Die shooting state is missing")
+		}
+		target, ok := findUnit(g, staged.Shoot.TargetUnitID)
+		attacker, attackerOK := findUnit(g, staged.ActiveUnitID)
+		if !ok || !attackerOK {
+			return nil, errors.New("staged attack units no longer exist")
+		}
+		shoot := *staged.Shoot
+		toOfficer := option.TargetMiniKey != ""
+		g.PendingChoice = nil
+		g.StagedResolution = nil
+		e.finishShootResult(g, attacker, target, &shoot, toOfficer, staged.Kind == "fire_breath")
+		result["shooting"] = shoot
+		messages = append(messages, shootingMessages(shoot)...)
+		consumeStagedRangedAction(g)
+	default:
+		return nil, errors.New("unsupported pending choice kind")
+	}
+	if message := completeGameIfWon(g); message != "" {
+		messages = append(messages, message)
+	}
+	rec := g.appendRecord(ActionResolveChoice, req.PlayerID, pending.UnitID, req, result, messages)
+	return &rec, nil
+}
+
+func (e *Engine) activateCommandFollowUp(g *Game, playerID int, unitID string, request ActionRequest, messages []string) (*ActionRecord, error) {
+	rec, _, err := e.activateUnit(g, ActivateRequest{PlayerID: playerID, UnitID: unitID}, true)
+	if err != nil {
+		return nil, err
+	}
+	rec.Request = request
+	rec.Messages = append(messages, rec.Messages...)
+	g.ActionHistory[len(g.ActionHistory)-1] = *rec
+	return rec, nil
+}
+
+func (e *Engine) resumeActivationAfterTrigger(g *Game, unitID string, result *map[string]any, messages *[]string) {
+	e.resumeCombatSequence(g, unitID, len(g.ActionHistory), true, result, messages)
+}
+
+func (e *Engine) resumeStagedCombatAfterChoice(g *Game, staged *StagedResolution, result *map[string]any, messages *[]string) {
+	if staged == nil {
+		return
+	}
+	consumeStagedCombatAction(g, staged)
+	e.resumeCombatSequence(g, staged.ActiveUnitID, staged.ActionIndex, staged.Request.Type == ActionActivate, result, messages)
+}
+
+func (e *Engine) resumeCombatSequence(g *Game, unitID string, actionIndex int, offerPrimaryCommand bool, result *map[string]any, messages *[]string) {
+	if g.PendingCombatChoice == nil && g.PendingChoice == nil {
+		combats := e.resolveCombatsForUnit(g, unitID, actionIndex)
+		if len(combats) > 0 {
+			existing, _ := (*result)["combatRounds"].([]CombatRoundResult)
+			(*result)["combatRounds"] = append(existing, combats...)
+			for _, combat := range combats {
+				*messages = append(*messages, combatMessages(combat)...)
+			}
+		}
+	}
+	if g.PendingChoice != nil {
+		(*result)["pendingChoice"] = g.PendingChoice
+		return
+	}
+	if g.PendingCombatChoice != nil {
+		g.Phase = "pending_combat_choice"
+		return
+	}
+	if offerPrimaryCommand && g.CurrentActivation != nil && g.CurrentActivation.Success && !g.CurrentActivation.IsCommandFollowUp {
+		if unit, ok := findUnit(g, unitID); ok && offerCommandChoice(g, *unit) {
+			(*result)["pendingChoice"] = g.PendingChoice
+			*messages = append(*messages, "Command may activate a nearby friendly unit.")
+			return
+		}
+	}
+	settleCurrentActivationAfterCombat(g, unitID)
+	if g.CurrentActivation == nil {
+		if g.Phase != "complete" {
+			g.Phase = "awaiting_activation"
+		}
+		return
+	}
+	if g.CurrentActivation.ActionsRemaining <= 0 {
+		finishCurrentActivation(g)
+	} else {
+		g.Phase = "activated"
+	}
+}
+
+func consumeStagedRangedAction(g *Game) {
+	if g.CurrentActivation == nil {
+		return
+	}
+	g.CurrentActivation.ActionsRemaining--
+	g.CurrentActivation.ShotsTaken++
+	if g.CurrentActivation.ActionsRemaining <= 0 {
+		finishCurrentActivation(g)
+	} else {
+		g.Phase = "activated"
+	}
+}
+
+func rerollCombatDie(g *Game, side *CombatSideResult, index int) error {
+	if index < 0 || index >= len(side.Dice) {
+		return errors.New("combat die index is out of range")
+	}
+	die := &side.Dice[index]
+	before := die.Value
+	die.Value = rollD10(g)
+	die.RerolledFrom = &before
+	die.Hits = hitsForRoll(die.Value, side.TargetNumber)
+	if die.Kind == "champion" && die.Hits > 0 {
+		die.Hits++
+	}
+	side.Rolls[index] = die.Value
+	side.Hits = 0
+	for _, current := range side.Dice {
+		side.Hits += current.Hits
+	}
+	return nil
+}
+
+func consumeStagedCombatAction(g *Game, staged *StagedResolution) {
+	if staged == nil || g.CurrentActivation == nil {
+		return
+	}
+	if staged.Request.Type == ActionMove {
+		g.CurrentActivation.ActionsRemaining--
+		g.CurrentActivation.MovesTaken++
+	}
 }
 
 func (e *Engine) applyCombatChoice(g *Game, req ActionRequest) (*ActionRecord, error) {
@@ -594,17 +1120,15 @@ func (e *Engine) applyCombatChoice(g *Game, req ActionRequest) (*ActionRecord, e
 	}
 	deactivateEngagement(g, choice.EngagementID)
 	g.PendingCombatChoice = nil
-	if g.CurrentActivation != nil {
-		if g.CurrentActivation.ActionsRemaining <= 0 {
-			g.CurrentActivation = nil
-			g.Phase = "awaiting_activation"
-			advanceTurn(g)
-		} else {
-			g.Phase = "activated"
-		}
-	} else {
-		g.Phase = "awaiting_activation"
+	offerPrimaryCommand := false
+	if choice.SourceActionIndex >= 0 && choice.SourceActionIndex < len(g.ActionHistory) {
+		offerPrimaryCommand = g.ActionHistory[choice.SourceActionIndex].Type == ActionActivate
 	}
+	activeUnitID := ""
+	if g.CurrentActivation != nil {
+		activeUnitID = g.CurrentActivation.UnitID
+	}
+	e.resumeCombatSequence(g, activeUnitID, choice.SourceActionIndex, offerPrimaryCommand, &result, &messages)
 	if message := completeGameIfWon(g); message != "" {
 		messages = append(messages, message)
 	}
@@ -809,16 +1333,65 @@ func withdrawVector(g *Game, choice *PendingCombatChoice) (float64, float64) {
 }
 
 func settleCurrentActivationAfterCombat(g *Game, unitID string) {
-	if g.PendingCombatChoice != nil || g.CurrentActivation == nil || g.CurrentActivation.UnitID != unitID {
+	if g.PendingCombatChoice != nil || g.PendingChoice != nil || g.CurrentActivation == nil || g.CurrentActivation.UnitID != unitID {
 		return
 	}
 	unit, ok := findUnit(g, unitID)
 	if ok && unit.Placed && !unit.Broken && activeMiniCount(*unit) > 0 {
 		return
 	}
+	finishCurrentActivation(g)
+}
+
+func finishCurrentActivation(g *Game) {
+	if g.CurrentActivation == nil {
+		return
+	}
+	wasFollowUp := g.CurrentActivation.IsCommandFollowUp
 	g.CurrentActivation = nil
+	if wasFollowUp && g.CommandChain != nil {
+		if g.CommandChain.Remaining > 0 {
+			options := commandChoiceOptions(g, g.CommandChainPlayer(), g.CommandChain.RootUnitID, g.CommandChain.ActivatedUnitIDs)
+			if len(options) > 1 {
+				g.PendingChoice = &PendingChoice{
+					Kind:     "command_activation",
+					PlayerID: g.CommandChainPlayer(),
+					UnitID:   g.CommandChain.RootUnitID,
+					Prompt:   "Choose another nearby unit for Command, or decline.",
+					Options:  options,
+				}
+				g.Phase = "pending_choice"
+				return
+			}
+		}
+		resumeCommandRoot(g)
+		return
+	}
 	g.Phase = "awaiting_activation"
 	advanceTurn(g)
+}
+
+func resumeCommandRoot(g *Game) {
+	if g.CommandChain == nil {
+		g.Phase = "awaiting_activation"
+		advanceTurn(g)
+		return
+	}
+	suspended := g.CommandChain.SuspendedActivations
+	if len(suspended) > 0 {
+		root := suspended[len(suspended)-1]
+		if unit, ok := findUnit(g, root.UnitID); ok && unit.Placed && !unit.Broken && activeMiniCount(*unit) > 0 {
+			g.CurrentActivation = &root
+			g.Phase = "activated"
+		} else {
+			g.Phase = "awaiting_activation"
+			advanceTurn(g)
+		}
+	} else {
+		g.Phase = "awaiting_activation"
+		advanceTurn(g)
+	}
+	g.CommandChain = nil
 }
 
 func applyMove(unit *Unit, act *Activation, req ActionRequest, terrains []TerrainZone, units []Unit) (float64, error) {
@@ -850,11 +1423,16 @@ func applyMove(unit *Unit, act *Activation, req ActionRequest, terrains []Terrai
 		step := minFloat(1, req.DistanceMM-moved)
 		nextX := unit.X + dx*step
 		nextY := unit.Y + dy*step
-		if unitOverlapsTerrain(*unit, nextX, nextY, terrains, TerrainImpassable) || unitOverlapsEnemyUnit(*unit, nextX, nextY, units) {
+		if !hasSpecialAbility(*unit, "Flying") && (unitOverlapsTerrain(*unit, nextX, nextY, terrains, TerrainImpassable) || unitOverlapsEnemyUnit(*unit, nextX, nextY, units)) {
 			break
 		}
 		cost := step
-		if unitOverlapsTerrain(*unit, nextX, nextY, terrains, TerrainRough) {
+		inRough := unitOverlapsTerrain(*unit, nextX, nextY, terrains, TerrainRough)
+		inWater := unitOverlapsTerrain(*unit, nextX, nextY, terrains, TerrainWater)
+		if !hasSpecialAbility(*unit, "Flying") && !hasSpecialAbility(*unit, "Nimble") && inRough {
+			cost *= 2
+		}
+		if !hasSpecialAbility(*unit, "Flying") && !hasSpecialAbility(*unit, "Waterwalk") && inWater {
 			cost *= 2
 		}
 		if cost > remaining+0.000001 {
@@ -903,10 +1481,10 @@ func (e *Engine) applyMove(g *Game, unit *Unit, act *Activation, req ActionReque
 		step := minFloat(1, req.DistanceMM-moved)
 		nextX := unit.X + dx*step
 		nextY := unit.Y + dy*step
-		if !unitInsideBattlemap(*unit, nextX, nextY, g.Battlemap) || unitOverlapsTerrain(*unit, nextX, nextY, g.Battlemap.Terrains, TerrainImpassable) {
+		if !unitInsideBattlemap(*unit, nextX, nextY, g.Battlemap) || (!hasSpecialAbility(*unit, "Flying") && unitOverlapsTerrain(*unit, nextX, nextY, g.Battlemap.Terrains, TerrainImpassable)) {
 			break
 		}
-		if enemy := firstContactingEnemy(*unit, nextX, nextY, g.Units); enemy != nil {
+		if enemy := firstContactingEnemy(*unit, nextX, nextY, g.Units); enemy != nil && (!hasSpecialAbility(*unit, "Flying") || moved+step >= req.DistanceMM-0.000001) {
 			face := contactedFace(*enemy, *unit, nextX, nextY)
 			defenderFortified := movedIntoCombatAcrossPassableObstacle(*unit, startX, startY, nextX, nextY, *enemy, g.Battlemap.Terrains)
 			if !snapAttackerFlush(unit, *enemy, face, g.Battlemap, g.Units) {
@@ -936,7 +1514,12 @@ func (e *Engine) applyMove(g *Game, unit *Unit, act *Activation, req ActionReque
 			}, nil
 		}
 		cost := step
-		if unitOverlapsTerrain(*unit, nextX, nextY, g.Battlemap.Terrains, TerrainRough) {
+		inRough := unitOverlapsTerrain(*unit, nextX, nextY, g.Battlemap.Terrains, TerrainRough)
+		inWater := unitOverlapsTerrain(*unit, nextX, nextY, g.Battlemap.Terrains, TerrainWater)
+		if !hasSpecialAbility(*unit, "Flying") && !hasSpecialAbility(*unit, "Nimble") && inRough {
+			cost *= 2
+		}
+		if !hasSpecialAbility(*unit, "Flying") && !hasSpecialAbility(*unit, "Waterwalk") && inWater {
 			cost *= 2
 		}
 		if cost > remaining+0.000001 {
@@ -965,13 +1548,238 @@ var shootingWeaponRanges = map[string]int{
 	"Light Catapult": 32,
 	"Heavy Catapult": 40,
 	"Ballista":       30,
-	"Fire Breath":    12,
+}
+
+func applyDiscorporate(g *Game, unit *Unit, act *Activation, req ActionRequest) (MoveResult, error) {
+	if !hasSpecialAbility(*unit, "Discorporate") {
+		return MoveResult{}, errors.New("unit does not have Discorporate")
+	}
+	if !act.Success || act.LimitedToSimpleAction {
+		return MoveResult{}, errors.New("Discorporate requires a successful full activation")
+	}
+	if act.MovesTaken > 0 || act.ShotsTaken > 0 || act.ActionsRemaining < 2 {
+		return MoveResult{}, errors.New("Discorporate replaces both normal actions and must be used first")
+	}
+	distance := math.Hypot(req.X-unit.X, req.Y-unit.Y)
+	if distance <= 0.000001 || distance > 300.000001 {
+		return MoveResult{}, errors.New("Discorporate destination must be a different point within 300mm")
+	}
+	candidate := cloneUnit(*unit)
+	candidate.X = req.X
+	candidate.Y = req.Y
+	candidate.FacingDeg = normalizeDeg(req.FacingDeg)
+	if err := validateUnitPosition(candidate, g.Battlemap, g.Units); err != nil {
+		return MoveResult{}, err
+	}
+	for _, enemy := range g.Units {
+		if enemy.PlayerID == unit.PlayerID || enemy.Broken || !enemy.Placed || activeMiniCount(enemy) == 0 {
+			continue
+		}
+		if unitDistance(candidate, enemy) < 50-0.000001 {
+			return MoveResult{}, errors.New("Discorporate destination must be at least 50mm from every enemy")
+		}
+	}
+	*unit = candidate
+	deactivateEngagementsForUnit(g, unit.ID)
+	act.ActionsRemaining = 1
+	act.UsedSpecialAbilities = append(act.UsedSpecialAbilities, "discorporate")
+	return MoveResult{Status: "discorporated", DistanceMM: distance}, nil
+}
+
+func (e *Engine) applyFireBreath(g *Game, unit *Unit, act *Activation, req ActionRequest) (ShootResult, error) {
+	if !hasSpecialAbility(*unit, "Fire Breath") {
+		return ShootResult{}, errors.New("unit does not have Fire Breath")
+	}
+	if specialUsed(*act, "Fire Breath") {
+		return ShootResult{}, errors.New("Fire Breath has already been used this activation")
+	}
+	if hasSpecialAbility(*unit, "Artillery") && act.MovesTaken > 0 {
+		return ShootResult{}, errors.New("Artillery cannot use Fire Breath after moving in the same activation")
+	}
+	target, detail, err := legalSpecialRangedTarget(g, *unit, act, req.TargetUnitID, 300, req.UseIndirect)
+	if err != nil {
+		return ShootResult{}, err
+	}
+	targetNumber, modifiers := shootingTargetNumber(g, *unit, *target, act)
+	if req.UseIndirect {
+		modifiers = append(modifiers, CombatModifier{Label: "indirect fire", Value: 1})
+		targetNumber++
+	}
+	dice, rolls, hits, championIndex := rollAttackDice(g, *unit, 5, targetNumber)
+	result := ShootResult{
+		TargetUnitID: target.ID, Weapon: "Fire Breath", RangeMM: detail.RangeMM, RangeLimitMM: 300, LOS: detail.LOS, UsedIndirect: req.UseIndirect,
+		DiceCount: 5, TargetNumber: targetNumber, Modifiers: modifiers, Rolls: rolls, Dice: dice, ChampionDieIndex: championIndex, Hits: hits,
+	}
+	act.UsedSpecialAbilities = append(act.UsedSpecialAbilities, "firebreath")
+	if championOfficerChoice(g, *unit, *target, dice, targetNumber, "fire_breath", req, nil, &result) {
+		return result, nil
+	}
+	e.finishShootResult(g, unit, target, &result, false, true)
+	return result, nil
+}
+
+func (e *Engine) applyPoisonousBreath(g *Game, unit *Unit, act *Activation, req ActionRequest) (ShootResult, error) {
+	if !hasSpecialAbility(*unit, "Poisonous Breath") {
+		return ShootResult{}, errors.New("unit does not have Poisonous Breath")
+	}
+	if specialUsed(*act, "Poisonous Breath") {
+		return ShootResult{}, errors.New("Poisonous Breath has already been used this activation")
+	}
+	if req.UseIndirect {
+		return ShootResult{}, errors.New("Poisonous Breath cannot use Indirect Fire")
+	}
+	target, detail, err := legalSpecialRangedTarget(g, *unit, act, req.TargetUnitID, 300, false)
+	if err != nil {
+		return ShootResult{}, err
+	}
+	threshold := activationTarget(*unit)
+	rolls := make([]int, 5)
+	dice := make([]AnnotatedDie, 5)
+	hits := 0
+	for i := range 5 {
+		rolls[i] = rollD10(g)
+		dieHits := 0
+		if rolls[i] < threshold {
+			dieHits = 1
+			hits++
+		}
+		dice[i] = AnnotatedDie{Index: i, Value: rolls[i], Kind: "target", Hits: dieHits}
+	}
+	hitResult := applyHitsToUnit(target, hits)
+	removeUnitIfNoActiveMinis(target)
+	tag := StatusTag{Name: "poisoned", ExpiresRound: g.Round, SourceUnitID: unit.ID, Value: -1}
+	applyPoisonedTag(target, tag, g.Round)
+	act.UsedSpecialAbilities = append(act.UsedSpecialAbilities, "poisonousbreath")
+	return ShootResult{
+		TargetUnitID: target.ID, Weapon: "Poisonous Breath", RangeMM: detail.RangeMM, RangeLimitMM: 300, LOS: detail.LOS,
+		DiceCount: 5, TargetNumber: threshold, Rolls: rolls, Dice: dice, Hits: hits, Casualties: hitResult.Casualties,
+		TargetRemoved: target.Broken || !target.Placed || activeMiniCount(*target) == 0, TagsApplied: []StatusTag{tag},
+	}, nil
+}
+
+func legalSpecialRangedTarget(g *Game, attacker Unit, act *Activation, targetID string, rangeLimit float64, useIndirect bool) (*Unit, ShootTarget, error) {
+	if !act.Success || act.LimitedToSimpleAction {
+		return nil, ShootTarget{}, errors.New("breath attacks require a successful full activation")
+	}
+	if act.ShotsTaken > 0 {
+		return nil, ShootTarget{}, errors.New("unit has already made a ranged attack this activation")
+	}
+	target, ok := findUnit(g, targetID)
+	if !ok || target.PlayerID == attacker.PlayerID || target.Broken || !target.Placed || activeMiniCount(*target) == 0 {
+		return nil, ShootTarget{}, errors.New("breath attack requires an active enemy target")
+	}
+	if unitInActiveCombat(g, attacker.ID) || unitInActiveCombat(g, target.ID) {
+		return nil, ShootTarget{}, errors.New("units in combat cannot make or receive breath attacks")
+	}
+	distance := shootingRangeMM(attacker, *target)
+	if distance > rangeLimit+0.000001 {
+		return nil, ShootTarget{}, errors.New("breath target is out of range")
+	}
+	los := lineOfSight(g, attacker, *target)
+	spotters := indirectSpotters(g, attacker, *target)
+	if useIndirect {
+		if !hasSpecialAbility(attacker, "Indirect Fire") {
+			return nil, ShootTarget{}, errors.New("unit does not have Indirect Fire")
+		}
+		if len(spotters) == 0 {
+			return nil, ShootTarget{}, errors.New("Indirect Fire requires a friendly spotter with line of sight")
+		}
+		los = LineOfSightResult{OK: true, TargetFacing: "indirect", Indirect: true}
+	} else {
+		if !los.OK {
+			return nil, ShootTarget{}, errors.New("breath target is not in line of sight")
+		}
+		if !hasSpecialAbility(attacker, "Aimed Fire") {
+			closest := math.Inf(1)
+			for _, candidate := range g.Units {
+				if candidate.PlayerID == attacker.PlayerID || candidate.Broken || !candidate.Placed || activeMiniCount(candidate) == 0 || !lineOfSight(g, attacker, candidate).OK {
+					continue
+				}
+				candidateDistance := shootingRangeMM(attacker, candidate)
+				if candidateDistance <= rangeLimit+0.000001 {
+					closest = math.Min(closest, candidateDistance)
+				}
+			}
+			if distance > closest+0.000001 {
+				return nil, ShootTarget{}, errors.New("unit must target the closest eligible enemy")
+			}
+		}
+	}
+	cx, cy := unitCenter(*target)
+	return target, ShootTarget{
+		UnitID: target.ID, RangeMM: distance, RangeLimitMM: rangeLimit, LOS: los, Center: Position{X: cx, Y: cy},
+		CanUseIndirect: hasSpecialAbility(attacker, "Indirect Fire") && len(spotters) > 0, SpotterUnitIDs: spotters,
+	}, nil
+}
+
+func specialUsed(act Activation, ability string) bool {
+	want := canonicalRuleName(ability)
+	for _, used := range act.UsedSpecialAbilities {
+		if canonicalRuleName(used) == want {
+			return true
+		}
+	}
+	return false
+}
+
+func artilleryShotThisActivation(act Activation) bool {
+	shots := act.ShotsTaken
+	if specialUsed(act, "Poisonous Breath") && shots > 0 {
+		shots--
+	}
+	return shots > 0
+}
+
+func setUnitTag(unit *Unit, tag StatusTag) {
+	for i := range unit.Tags {
+		if canonicalRuleName(unit.Tags[i].Name) == canonicalRuleName(tag.Name) {
+			unit.Tags[i] = tag
+			return
+		}
+	}
+	unit.Tags = append(unit.Tags, tag)
+}
+
+func applyPoisonedTag(unit *Unit, tag StatusTag, round int) {
+	if !unitHasTag(*unit, "poisoned", round) {
+		unit.Stats.F--
+		for i := range unit.Minis {
+			unit.Minis[i].Stats.F--
+		}
+	}
+	setUnitTag(unit, tag)
+}
+
+func expireRoundTags(g *Game, completedRound int) {
+	for unitIndex := range g.Units {
+		unit := &g.Units[unitIndex]
+		kept := unit.Tags[:0]
+		for _, tag := range unit.Tags {
+			if tag.ExpiresRound > 0 && tag.ExpiresRound <= completedRound {
+				if canonicalRuleName(tag.Name) == "poisoned" {
+					unit.Stats.F -= tag.Value
+					for i := range unit.Minis {
+						unit.Minis[i].Stats.F -= tag.Value
+					}
+				}
+				continue
+			}
+			kept = append(kept, tag)
+		}
+		unit.Tags = kept
+	}
+}
+
+func unitHasTag(unit Unit, name string, round int) bool {
+	for _, tag := range unit.Tags {
+		if canonicalRuleName(tag.Name) == canonicalRuleName(name) && (tag.ExpiresRound == 0 || tag.ExpiresRound >= round) {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Engine) applyShoot(g *Game, unit *Unit, act *Activation, req ActionRequest) (ShootResult, error) {
-	if !act.Success {
-		return ShootResult{}, errors.New("failed activations may only take simple actions")
-	}
 	if req.TargetUnitID == "" {
 		return ShootResult{}, errors.New("shoot action requires a target unit id")
 	}
@@ -979,61 +1787,102 @@ func (e *Engine) applyShoot(g *Game, unit *Unit, act *Activation, req ActionRequ
 	if !ok {
 		return ShootResult{}, errors.New("target unit not found")
 	}
-	if target.PlayerID == unit.PlayerID {
-		return ShootResult{}, errors.New("shooting target must be an enemy unit")
-	}
-	if target.Broken || !target.Placed || activeMiniCount(*target) == 0 {
-		return ShootResult{}, errors.New("shooting target is no longer on the battlefield")
-	}
-	detail, err := legalShootTarget(g, *unit, *target, act)
+	detail, err := legalShootTargetMode(g, *unit, *target, act, req.UseIndirect, true)
 	if err != nil {
 		return ShootResult{}, err
 	}
-
-	targetNumber, modifiers := shootingTargetNumber(g, *unit, *target, act)
-	dice := shootingDiceCount(*unit, *target)
-	rolls := make([]int, 0, dice)
-	hits := 0
-	for i := 0; i < dice; i++ {
-		roll := rollD10(g)
-		rolls = append(rolls, roll)
-		hits += hitsForRoll(roll, targetNumber)
+	maxShielding := availableShootingShielding(*unit, *target, detail)
+	if req.ShieldingLevel == nil && maxShielding > 0 {
+		options := make([]ChoiceOption, 0, maxShielding+1)
+		for level := 0; level <= maxShielding; level++ {
+			value := level
+			options = append(options, ChoiceOption{ID: fmt.Sprintf("shield:%d", level), Label: fmt.Sprintf("Use Shielding %d", level), Value: &value})
+		}
+		g.PendingChoice = &PendingChoice{Kind: "shielding_shoot", PlayerID: target.PlayerID, UnitID: target.ID, Prompt: "Choose how much Shielding to use against this shooting attack.", Options: options}
+		g.StagedResolution = &StagedResolution{Kind: "shoot", Stage: "shielding", Request: req, ActionIndex: len(g.ActionHistory), ActiveUnitID: unit.ID}
+		g.Phase = "pending_choice"
+		return ShootResult{TargetUnitID: target.ID, Weapon: detail.Weapon, RangeMM: detail.RangeMM, RangeLimitMM: detail.RangeLimitMM, LOS: detail.LOS, UsedIndirect: req.UseIndirect}, nil
 	}
-	hitResult := applyHitsToUnit(target, hits)
+	shielding := 0
+	if req.ShieldingLevel != nil {
+		shielding = *req.ShieldingLevel
+		if shielding < 0 || shielding > maxShielding {
+			return ShootResult{}, fmt.Errorf("shielding level must be between 0 and %d", maxShielding)
+		}
+	}
+	targetNumber, modifiers := shootingTargetNumber(g, *unit, *target, act)
+	if req.UseIndirect {
+		modifiers = append(modifiers, CombatModifier{Label: "indirect fire", Value: 1})
+		targetNumber++
+	}
+	diceCount := shootingDiceCount(*unit, *target, shielding)
+	dice, rolls, hits, championIndex := rollAttackDice(g, *unit, diceCount, targetNumber)
+	result := ShootResult{
+		TargetUnitID:     target.ID,
+		Weapon:           detail.Weapon,
+		RangeMM:          detail.RangeMM,
+		RangeLimitMM:     detail.RangeLimitMM,
+		LOS:              detail.LOS,
+		UsedIndirect:     req.UseIndirect,
+		ShieldingLevel:   shielding,
+		DiceCount:        diceCount,
+		TargetNumber:     targetNumber,
+		Modifiers:        modifiers,
+		Rolls:            rolls,
+		Dice:             dice,
+		ChampionDieIndex: championIndex,
+		Hits:             hits,
+	}
+	if championOfficerChoice(g, *unit, *target, result.Dice, targetNumber, "shoot", req, nil, &result) {
+		return result, nil
+	}
+	e.finishShootResult(g, unit, target, &result, false, false)
+	return result, nil
+}
+
+func (e *Engine) finishShootResult(g *Game, attacker, target *Unit, result *ShootResult, championToOfficer, forceMorale bool) {
+	var hitResult hitApplication
+	if championToOfficer {
+		normalHits := 0
+		championHits := 0
+		for _, die := range result.Dice {
+			if die.Kind == "champion" {
+				championHits += die.Hits
+			} else {
+				normalHits += die.Hits
+			}
+		}
+		hitResult = applyHitsToUnit(target, normalHits)
+		officerHits := applyHitsToOfficer(target, championHits)
+		hitResult.Casualties = append(hitResult.Casualties, officerHits.Casualties...)
+		hitResult.Removed += officerHits.Removed
+		hitResult.Damage += officerHits.Damage
+	} else {
+		hitResult = applyHitsToUnit(target, result.Hits)
+	}
+	result.Casualties = hitResult.Casualties
 	removeUnitIfNoActiveMinis(target)
 	moraleTested := moraleTestedThisRound(g)
-	var moraleTests []MoraleTestResult
-	if moraleRequired(*target, hitResult) && activeMiniCount(*target) > 0 {
-		if morale, ok := e.resolveShootingMoraleOnce(g, target, moraleTested); ok {
-			moraleTests = append(moraleTests, morale)
+	if (forceMorale || moraleRequired(*target, hitResult)) && activeMiniCount(*target) > 0 {
+		if morale, ok := e.resolveShootingMoraleOnce(g, target, moraleTested, *attacker); ok {
+			result.MoraleTests = append(result.MoraleTests, morale)
 		}
 	}
 	if target.Broken {
-		moraleTests = append(moraleTests, e.resolveBrokenCascade(g, target.ID, moraleTested)...)
+		result.MoraleTests = append(result.MoraleTests, e.resolveBrokenCascade(g, target.ID, moraleTested)...)
 	}
-	brokenUnits := brokenUnitsFromMorale(moraleTests)
+	result.BrokenUnits = brokenUnitsFromMorale(result.MoraleTests)
 	if target.Broken {
-		brokenUnits = appendUniqueString(brokenUnits, target.ID)
+		result.BrokenUnits = appendUniqueString(result.BrokenUnits, target.ID)
 	}
-	return ShootResult{
-		TargetUnitID:  target.ID,
-		Weapon:        detail.Weapon,
-		RangeMM:       detail.RangeMM,
-		RangeLimitMM:  detail.RangeLimitMM,
-		LOS:           detail.LOS,
-		DiceCount:     dice,
-		TargetNumber:  targetNumber,
-		Modifiers:     modifiers,
-		Rolls:         rolls,
-		Hits:          hits,
-		Casualties:    hitResult.Casualties,
-		MoraleTests:   moraleTests,
-		BrokenUnits:   brokenUnits,
-		TargetRemoved: target.Broken || !target.Placed || activeMiniCount(*target) == 0,
-	}, nil
+	result.TargetRemoved = target.Broken || !target.Placed || activeMiniCount(*target) == 0
 }
 
 func legalShootTarget(g *Game, attacker, target Unit, act *Activation) (ShootTarget, error) {
+	return legalShootTargetMode(g, attacker, target, act, false, true)
+}
+
+func legalShootTargetMode(g *Game, attacker, target Unit, act *Activation, useIndirect, enforceClosest bool) (ShootTarget, error) {
 	weapon, rangeMM, ok := shootingWeapon(attacker)
 	if !ok {
 		return ShootTarget{}, errors.New("unit has no shooting weapon")
@@ -1053,6 +1902,12 @@ func legalShootTarget(g *Game, attacker, target Unit, act *Activation) (ShootTar
 	if act.LimitedToSimpleAction {
 		return ShootTarget{}, errors.New("disorder-clearing activations may only take simple actions")
 	}
+	if hasSpecialAbility(attacker, "Artillery") && act.MovesTaken > 0 {
+		return ShootTarget{}, errors.New("Artillery cannot shoot after moving in the same activation")
+	}
+	if target.PlayerID == attacker.PlayerID || target.Broken || !target.Placed || activeMiniCount(target) == 0 {
+		return ShootTarget{}, errors.New("shooting target must be an active enemy unit")
+	}
 	if attacker.Broken || !attacker.Placed || activeMiniCount(attacker) == 0 {
 		return ShootTarget{}, errors.New("shooting unit is no longer on the battlefield")
 	}
@@ -1067,17 +1922,34 @@ func legalShootTarget(g *Game, attacker, target Unit, act *Activation) (ShootTar
 		return ShootTarget{}, fmt.Errorf("target is out of range: %.0fmm > %.0fmm", distance, rangeMM)
 	}
 	los := lineOfSight(g, attacker, target)
-	if !los.OK {
-		return ShootTarget{}, errors.New("target is not in line of sight")
+	spotters := indirectSpotters(g, attacker, target)
+	if useIndirect {
+		if !hasSpecialAbility(attacker, "Indirect Fire") {
+			return ShootTarget{}, errors.New("unit does not have Indirect Fire")
+		}
+		if len(spotters) == 0 {
+			return ShootTarget{}, errors.New("Indirect Fire requires a friendly spotter with line of sight")
+		}
+		los = LineOfSightResult{OK: true, TargetFacing: "indirect", Indirect: true}
+	} else {
+		if !los.OK {
+			return ShootTarget{}, errors.New("target is not in line of sight")
+		}
+		if enforceClosest && !hasSpecialAbility(attacker, "Aimed Fire") && !isClosestShootingTarget(g, attacker, target, act) {
+			return ShootTarget{}, errors.New("unit must shoot the closest eligible enemy")
+		}
 	}
 	cx, cy := unitCenter(target)
 	return ShootTarget{
-		UnitID:       target.ID,
-		Weapon:       weapon,
-		RangeMM:      distance,
-		RangeLimitMM: rangeMM,
-		LOS:          los,
-		Center:       Position{X: cx, Y: cy},
+		UnitID:          target.ID,
+		Weapon:          weapon,
+		RangeMM:         distance,
+		RangeLimitMM:    rangeMM,
+		LOS:             los,
+		Center:          Position{X: cx, Y: cy},
+		CanUseIndirect:  hasSpecialAbility(attacker, "Indirect Fire") && len(spotters) > 0,
+		SpotterUnitIDs:  spotters,
+		ClosestEligible: isClosestShootingTarget(g, attacker, target, act),
 	}, nil
 }
 
@@ -1089,12 +1961,75 @@ func LegalActionDetails(g *Game) []LegalAction {
 	details := make([]LegalAction, 0, len(actions))
 	for _, action := range actions {
 		detail := LegalAction{Type: action}
-		if action == ActionShoot {
+		switch action {
+		case ActionShoot:
 			detail.Targets = legalShootTargets(g)
+			for _, target := range detail.Targets {
+				los := target.LOS
+				detail.ActionTargets = append(detail.ActionTargets, ActionTarget{UnitID: target.UnitID, Center: target.Center, RangeMM: target.RangeMM, RangeLimitMM: target.RangeLimitMM, LOS: &los})
+			}
+		case ActionFireBreath:
+			detail.Targets = legalFireBreathTargets(g, 300)
+			for _, target := range detail.Targets {
+				los := target.LOS
+				detail.ActionTargets = append(detail.ActionTargets, ActionTarget{UnitID: target.UnitID, Center: target.Center, RangeMM: target.RangeMM, RangeLimitMM: target.RangeLimitMM, LOS: &los})
+			}
+		case ActionPoisonousBreath:
+			detail.ActionTargets = legalSpecialActionTargets(g, 300)
+		case ActionDiscorporate:
+			detail.RequiresPosition = true
+			detail.MaxDistanceMM = 300
+			detail.MinEnemyDistanceMM = 50
 		}
 		details = append(details, detail)
 	}
 	return details
+}
+
+func legalSpecialActionTargets(g *Game, rangeLimit float64) []ActionTarget {
+	if g == nil || g.CurrentActivation == nil {
+		return nil
+	}
+	attacker, ok := findUnit(g, g.CurrentActivation.UnitID)
+	if !ok {
+		return nil
+	}
+	var targets []ActionTarget
+	for _, target := range g.Units {
+		candidate, detail, err := legalSpecialRangedTarget(g, *attacker, g.CurrentActivation, target.ID, rangeLimit, false)
+		if err != nil {
+			continue
+		}
+		los := detail.LOS
+		targets = append(targets, ActionTarget{UnitID: candidate.ID, Center: detail.Center, RangeMM: detail.RangeMM, RangeLimitMM: rangeLimit, LOS: &los})
+	}
+	return targets
+}
+
+func legalFireBreathTargets(g *Game, rangeLimit float64) []ShootTarget {
+	if g == nil || g.CurrentActivation == nil {
+		return nil
+	}
+	attacker, ok := findUnit(g, g.CurrentActivation.UnitID)
+	if !ok {
+		return nil
+	}
+	targets := []ShootTarget{}
+	for _, target := range g.Units {
+		if target.PlayerID == attacker.PlayerID || target.Broken || !target.Placed || activeMiniCount(target) == 0 {
+			continue
+		}
+		_, detail, directErr := legalSpecialRangedTarget(g, *attacker, g.CurrentActivation, target.ID, rangeLimit, false)
+		if directErr != nil {
+			_, detail, directErr = legalSpecialRangedTarget(g, *attacker, g.CurrentActivation, target.ID, rangeLimit, true)
+		}
+		if directErr != nil {
+			continue
+		}
+		detail.Weapon = "Fire Breath"
+		targets = append(targets, detail)
+	}
+	return targets
 }
 
 func legalShootTargets(g *Game) []ShootTarget {
@@ -1110,18 +2045,142 @@ func legalShootTargets(g *Game) []ShootTarget {
 		if target.PlayerID == attacker.PlayerID || target.Broken || !target.Placed || activeMiniCount(target) == 0 {
 			continue
 		}
-		detail, err := legalShootTarget(g, *attacker, target, g.CurrentActivation)
-		if err == nil {
+		detail, directErr := legalShootTargetMode(g, *attacker, target, g.CurrentActivation, false, true)
+		if directErr == nil {
+			targets = append(targets, detail)
+			continue
+		}
+		detail, indirectErr := legalShootTargetMode(g, *attacker, target, g.CurrentActivation, true, false)
+		if indirectErr == nil {
 			targets = append(targets, detail)
 		}
 	}
 	return targets
 }
 
+func indirectSpotters(g *Game, attacker, target Unit) []string {
+	var spotters []string
+	for _, unit := range g.Units {
+		if unit.PlayerID != attacker.PlayerID || unit.Broken || !unit.Placed || activeMiniCount(unit) == 0 {
+			continue
+		}
+		if lineOfSight(g, unit, target).OK {
+			spotters = append(spotters, unit.ID)
+		}
+	}
+	return spotters
+}
+
+func isClosestShootingTarget(g *Game, attacker, target Unit, act *Activation) bool {
+	_, limit, ok := shootingWeapon(attacker)
+	if !ok || act == nil {
+		return false
+	}
+	targetDistance := shootingRangeMM(attacker, target)
+	closest := math.Inf(1)
+	for _, candidate := range g.Units {
+		if candidate.PlayerID == attacker.PlayerID || candidate.Broken || !candidate.Placed || activeMiniCount(candidate) == 0 || unitInActiveCombat(g, candidate.ID) {
+			continue
+		}
+		distance := shootingRangeMM(attacker, candidate)
+		if distance > limit+0.000001 || !lineOfSight(g, attacker, candidate).OK {
+			continue
+		}
+		closest = math.Min(closest, distance)
+	}
+	return targetDistance <= closest+0.000001
+}
+
+func availableShootingShielding(attacker, target Unit, detail ShootTarget) int {
+	_ = detail
+	if hasSpecialAbility(attacker, "Artillery") || shootingTargetFacing(attacker, target) == CombatFaceRear {
+		return 0
+	}
+	return min(unitAbilityLevel(target, "Shielding"), max(0, shootingDiceCount(attacker, target, 0)-1))
+}
+
+func shootingTargetFacing(attacker, target Unit) string {
+	return contactedFace(target, attacker, attacker.X, attacker.Y)
+}
+
+func hasChampionDie(unit Unit) bool {
+	return hasSpecialAbility(unit, "Champion") || hasSpecialAbility(unit, "Monster")
+}
+
+func rollAttackDice(g *Game, attacker Unit, count, targetNumber int) ([]AnnotatedDie, []int, int, *int) {
+	dice := make([]AnnotatedDie, 0, count)
+	rolls := make([]int, 0, count)
+	hits := 0
+	var championIndex *int
+	for i := range count {
+		kind := "normal"
+		if i == 0 && hasChampionDie(attacker) {
+			kind = "champion"
+			index := i
+			championIndex = &index
+		}
+		roll := rollD10(g)
+		dieHits := hitsForRoll(roll, targetNumber)
+		if kind == "champion" && dieHits > 0 {
+			dieHits++
+		}
+		dice = append(dice, AnnotatedDie{Index: i, Value: roll, Kind: kind, Hits: dieHits})
+		rolls = append(rolls, roll)
+		hits += dieHits
+	}
+	return dice, rolls, hits, championIndex
+}
+
+func championOfficerChoice(g *Game, attacker, target Unit, dice []AnnotatedDie, targetNumber int, kind string, req ActionRequest, combat *CombatRoundResult, shoot *ShootResult) bool {
+	officer, err := pivotAnchor(&target, "")
+	if err != nil {
+		return false
+	}
+	qualifies := false
+	for _, die := range dice {
+		if die.Kind == "champion" && die.Hits > 0 && die.Value >= targetNumber+10 {
+			qualifies = true
+			break
+		}
+	}
+	if !qualifies {
+		return false
+	}
+	g.PendingChoice = &PendingChoice{
+		Kind:     "champion_officer_target",
+		PlayerID: attacker.PlayerID,
+		UnitID:   attacker.ID,
+		Prompt:   "The Champion Die exceeded the target number by 10. Apply its hits to the Officer?",
+		Options: []ChoiceOption{
+			{ID: "unit", Label: "Apply hits normally", TargetUnitID: target.ID},
+			{ID: "officer:" + officer.Key, Label: "Apply Champion Die hits to " + officer.Key, TargetUnitID: target.ID, TargetMiniKey: officer.Key},
+		},
+	}
+	g.StagedResolution = &StagedResolution{
+		Kind:         kind,
+		Stage:        "champion_officer_target",
+		Request:      req,
+		ActionIndex:  len(g.ActionHistory),
+		ActiveUnitID: attacker.ID,
+		Combat:       combat,
+		Shoot:        shoot,
+	}
+	g.Phase = "pending_choice"
+	return true
+}
+
 func shootingWeapon(unit Unit) (string, float64, bool) {
 	fields := append([]string{}, unit.Equipment...)
 	fields = append(fields, unit.Special...)
 	fields = append(fields, unit.Name)
+	for _, mini := range unit.Minis {
+		if mini.Removed || miniHealth(unit, mini) <= 0 {
+			continue
+		}
+		fields = append(fields, mini.Equipment...)
+		fields = append(fields, mini.Special...)
+		fields = append(fields, mini.Name)
+	}
 	bestName := ""
 	bestRange := 0
 	for weapon, rangeUnits := range shootingWeaponRanges {
@@ -1141,13 +2200,74 @@ func shootingWeapon(unit Unit) (string, float64, bool) {
 }
 
 func hasSpecialAbility(unit Unit, ability string) bool {
-	needle := normalizeRuleToken(ability)
-	for _, special := range unit.Special {
-		if strings.Contains(normalizeRuleToken(special), needle) {
-			return true
+	return unitAbilityLevel(unit, ability) > 0
+}
+
+func unitAbilityLevel(unit Unit, ability string) int {
+	best := abilityLevelInFields(unit.Special, ability)
+	best = max(best, abilityLevelInFields(unit.Equipment, ability))
+	for _, mini := range unit.Minis {
+		if mini.Removed || miniHealth(unit, mini) <= 0 {
+			continue
+		}
+		best = max(best, miniAbilityLevel(mini, ability))
+	}
+	return best
+}
+
+func miniHasAbility(mini Mini, ability string) bool {
+	return miniAbilityLevel(mini, ability) > 0
+}
+
+func miniAbilityLevel(mini Mini, ability string) int {
+	return max(abilityLevelInFields(mini.Special, ability), abilityLevelInFields(mini.Equipment, ability))
+}
+
+func abilityLevelInFields(fields []string, ability string) int {
+	want := canonicalRuleName(ability)
+	best := 0
+	for _, field := range fields {
+		name, level, matched := parseRuleAbility(field)
+		if matched && name == want {
+			best = max(best, level)
 		}
 	}
-	return false
+	return best
+}
+
+// parseRuleAbility exact-matches a normalized ability name and parses an optional (X).
+// Boolean abilities have level 1; malformed parameters do not activate the rule.
+func parseRuleAbility(value string) (string, int, bool) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "", 0, false
+	}
+	level := 1
+	if strings.HasSuffix(value, ")") {
+		open := strings.LastIndex(value, "(")
+		if open < 0 {
+			return "", 0, false
+		}
+		parsed, err := strconv.Atoi(strings.TrimSpace(value[open+1 : len(value)-1]))
+		if err != nil || parsed < 0 {
+			return "", 0, false
+		}
+		level = parsed
+		value = strings.TrimSpace(value[:open])
+	}
+	name := canonicalRuleName(value)
+	if name == "" {
+		return "", 0, false
+	}
+	return name, level, true
+}
+
+func canonicalRuleName(value string) string {
+	normalized := normalizeRuleToken(value)
+	if normalized == "water walk" {
+		normalized = "waterwalk"
+	}
+	return strings.ReplaceAll(normalized, " ", "")
 }
 
 func normalizeRuleToken(value string) string {
@@ -1155,6 +2275,158 @@ func normalizeRuleToken(value string) string {
 	replacer := strings.NewReplacer("-", " ", "_", " ", "(", " ", ")", " ", ",", " ", ":", " ")
 	value = replacer.Replace(value)
 	return strings.Join(strings.Fields(value), " ")
+}
+
+func commanderForUnit(unit Unit) (Mini, int, bool) {
+	best := -1
+	level := 0
+	for i, mini := range unit.Minis {
+		if mini.Removed || miniHealth(unit, mini) <= 0 {
+			continue
+		}
+		command := miniAbilityLevel(mini, "Command")
+		if command <= 0 {
+			continue
+		}
+		if best < 0 || mini.Stats.Pts > unit.Minis[best].Stats.Pts {
+			best = i
+			level = command
+		}
+	}
+	if best < 0 {
+		return Mini{}, 0, false
+	}
+	return unit.Minis[best], level, true
+}
+
+func activationTarget(unit Unit) int {
+	target := 0
+	foundCommander := false
+	for _, mini := range unit.Minis {
+		if mini.Removed || miniHealth(unit, mini) <= 0 || miniAbilityLevel(mini, "Command") <= 0 {
+			continue
+		}
+		if !foundCommander || mini.Stats.A > target {
+			target = mini.Stats.A
+			foundCommander = true
+		}
+	}
+	if foundCommander && target > 0 {
+		return target
+	}
+	return unit.ActivationNumber
+}
+
+func commanderAuraBonus(g *Game, unit Unit) int {
+	if hasSpecialAbility(unit, "Monster") {
+		return 0
+	}
+	for _, source := range g.Units {
+		if source.PlayerID != unit.PlayerID || source.Broken || !source.Placed || activeMiniCount(source) == 0 {
+			continue
+		}
+		if _, _, ok := commanderForUnit(source); !ok {
+			continue
+		}
+		if unitDistance(unit, source) <= 152.4+0.000001 {
+			return 1
+		}
+	}
+	return 0
+}
+
+func activationDiceCount(g *Game, unit Unit) int {
+	return max(1, min(3, 2-unit.OfficerDeaths+commanderAuraBonus(g, unit)))
+}
+
+func regenerateActivatedFigures(unit *Unit) map[string]int {
+	healed := map[string]int{}
+	for i := range unit.Minis {
+		mini := &unit.Minis[i]
+		if mini.Removed || mini.HealthRemaining <= 0 {
+			continue
+		}
+		level := miniAbilityLevel(*mini, "Regenerate")
+		if level <= 0 {
+			continue
+		}
+		before := mini.HealthRemaining
+		mini.HealthRemaining = min(miniProfileMaxHealth(*unit, *mini), mini.HealthRemaining+level)
+		if mini.HealthRemaining > before {
+			healed[mini.Key] = mini.HealthRemaining - before
+		}
+	}
+	return healed
+}
+
+func offerStoneGazeChoice(g *Game, unit Unit, req ActivateRequest, actionIndex int) bool {
+	if !hasSpecialAbility(unit, "Stone Gaze") {
+		return false
+	}
+	options := []ChoiceOption{}
+	for _, target := range g.Units {
+		if target.PlayerID == unit.PlayerID || target.Broken || !target.Placed || activeMiniCount(target) == 0 || unitDistance(unit, target) > 300.000001 {
+			continue
+		}
+		if !lineOfSight(g, unit, target).OK {
+			continue
+		}
+		options = append(options, ChoiceOption{ID: "target:" + target.ID, Label: "Gaze at " + target.Name, TargetUnitID: target.ID})
+	}
+	if len(options) == 0 {
+		return false
+	}
+	g.PendingChoice = &PendingChoice{Kind: "stone_gaze", PlayerID: unit.PlayerID, UnitID: unit.ID, Prompt: "Choose an enemy within 12 inches for Stone Gaze.", Options: options}
+	g.StagedResolution = &StagedResolution{
+		Kind:         "activation",
+		Stage:        "stone_gaze",
+		Request:      ActionRequest{PlayerID: req.PlayerID, UnitID: req.UnitID, Type: ActionActivate},
+		ActionIndex:  actionIndex,
+		ActiveUnitID: unit.ID,
+	}
+	g.Phase = "pending_choice"
+	return true
+}
+
+func offerCommandChoice(g *Game, unit Unit) bool {
+	commander, level, ok := commanderForUnit(unit)
+	if !ok || level <= 0 || hasSpecialAbility(unit, "Monster") {
+		return false
+	}
+	remaining := level
+	if playerHasUnactivatedUnit(g, otherPlayer(unit.PlayerID)) {
+		remaining = min(remaining, 2)
+	}
+	options := commandChoiceOptions(g, unit.PlayerID, unit.ID, nil)
+	if len(options) == 1 {
+		return false
+	}
+	g.CommandChain = &CommandChain{
+		RootUnitID:       unit.ID,
+		CommanderMiniKey: commander.Key,
+		Remaining:        remaining,
+		ActivatedUnitIDs: []string{unit.ID},
+	}
+	g.PendingChoice = &PendingChoice{Kind: "command_activation", PlayerID: unit.PlayerID, UnitID: unit.ID, Prompt: "Choose a nearby unit to attempt a Command activation, or decline.", Options: options}
+	g.Phase = "pending_choice"
+	return true
+}
+
+func commandChoiceOptions(g *Game, playerID int, sourceUnitID string, excluded []string) []ChoiceOption {
+	options := []ChoiceOption{{ID: ChoiceDecline, Label: "Decline"}}
+	source, ok := findUnit(g, sourceUnitID)
+	if !ok {
+		return options
+	}
+	for _, unit := range g.Units {
+		if unit.ID == sourceUnitID || unit.PlayerID != playerID || unit.Broken || !unit.Placed || activeMiniCount(unit) == 0 ||
+			hasSpecialAbility(unit, "Monster") || unitActivatedThisRound(g, unit.ID) || slices.Contains(excluded, unit.ID) ||
+			unitDistance(*source, unit) > 152.4+0.000001 {
+			continue
+		}
+		options = append(options, ChoiceOption{ID: "unit:" + unit.ID, Label: "Activate " + unit.Name, TargetUnitID: unit.ID})
+	}
+	return options
 }
 
 func unitInActiveCombat(g *Game, unitID string) bool {
@@ -1194,11 +2466,20 @@ func shootingRangeMM(attacker, target Unit) float64 {
 	return distance
 }
 
-func shootingDiceCount(attacker, target Unit) int {
-	dice := attacker.Stats.CD * activeFrontRankCount(attacker)
-	if hasSpecialAbility(target, "Shielding") {
-		dice--
+func shootingDiceCount(attacker, target Unit, shieldingLevels ...int) int {
+	figures := activeFrontRankCount(attacker)
+	if crew := unitAbilityLevel(attacker, "Crew"); hasSpecialAbility(attacker, "Artillery") && crew > 0 {
+		figures = crew
 	}
+	dice := attacker.Stats.CD * figures
+	shielding := 0
+	if len(shieldingLevels) > 0 {
+		shielding = shieldingLevels[0]
+	} else if hasSpecialAbility(target, "Shielding") {
+		// Compatibility for direct engine callers; API actions stage this optional choice.
+		shielding = 1
+	}
+	dice -= shielding
 	if dice < 1 {
 		return 1
 	}
@@ -1234,13 +2515,13 @@ func shootingCoverModifier(g *Game, defender Unit, cover string) int {
 	return 0
 }
 
-func (e *Engine) resolveShootingMoraleOnce(g *Game, unit *Unit, tested map[string]bool) (MoraleTestResult, bool) {
+func (e *Engine) resolveShootingMoraleOnce(g *Game, unit *Unit, tested map[string]bool, conflict ...Unit) (MoraleTestResult, bool) {
 	if tested[unit.ID] {
 		return MoraleTestResult{}, false
 	}
 	target, modifiers := moraleTargetNumber(*unit, false, true)
-	rolls := []int{rollD10(g), rollD10(g)}
-	passed := rolls[0] >= target || rolls[1] >= target
+	rolls := rollMoraleDice(g, *unit, conflict...)
+	passed := anyRollPasses(rolls, target)
 	outcome := "passed"
 	wasDisordered := unit.Disordered
 	if !passed {
@@ -1256,13 +2537,8 @@ func (e *Engine) resolveShootingMoraleOnce(g *Game, unit *Unit, tested map[strin
 	}
 	tested[unit.ID] = true
 	return MoraleTestResult{
-		UnitID:       unit.ID,
-		Rolls:        rolls,
-		TargetNumber: target,
-		Modifiers:    modifiers,
-		Passed:       passed,
-		Cascade:      false,
-		Outcome:      outcome,
+		UnitID: unit.ID, Rolls: rolls, TargetNumber: target, Modifiers: modifiers,
+		Passed: passed, Cascade: false, Outcome: outcome,
 	}, true
 }
 
@@ -1283,9 +2559,6 @@ func shootingMessages(result ShootResult) []string {
 }
 
 func lineOfSight(g *Game, attacker, target Unit) LineOfSightResult {
-	if hasSpecialAbility(attacker, "Indirect Fire") {
-		return LineOfSightResult{OK: true, TargetFacing: "indirect", Indirect: true}
-	}
 	officer, err := pivotAnchor(&attacker, "")
 	if err != nil {
 		return LineOfSightResult{OK: false, BlockedBy: "no_officer"}
@@ -1414,6 +2687,7 @@ func lineBlocked(g *Game, attacker, target Unit, targetMiniKey string, ax, ay, b
 			return true
 		}
 	}
+	skippedUnit := false
 	for _, unit := range g.Units {
 		if unit.ID == attacker.ID || unit.ID == target.ID || !unit.Placed || unit.Broken || activeMiniCount(unit) == 0 {
 			continue
@@ -1421,14 +2695,24 @@ func lineBlocked(g *Game, attacker, target Unit, targetMiniKey string, ax, ay, b
 		if !blocksLineOfSightTo(unit, target) {
 			continue
 		}
+		blocked := false
 		for _, mini := range unit.Minis {
 			if mini.Removed || miniHealth(unit, mini) <= 0 {
 				continue
 			}
 			if segmentIntersectsRect(ax, ay, bx, by, polygonBounds(miniWorldPolygon(unit, mini, unit.X, unit.Y))) {
-				return true
+				blocked = true
+				break
 			}
 		}
+		if !blocked {
+			continue
+		}
+		if !skippedUnit && hasSpecialAbility(attacker, "Fire Over") && !hasSpecialAbility(unit, "Large") && !hasSpecialAbility(unit, "Enormous") && unitDistance(attacker, unit) <= 75.000001 {
+			skippedUnit = true
+			continue
+		}
+		return true
 	}
 	_ = targetMiniKey
 	return false
@@ -1700,11 +2984,18 @@ func (e *Engine) resolveCombatsForUnit(g *Game, unitID string, actionIndex int) 
 		if g.PendingCombatChoice != nil {
 			break
 		}
+		if g.PendingChoice != nil {
+			break
+		}
 	}
 	return results
 }
 
 func (e *Engine) resolveCombatRound(g *Game, engagement CombatEngagement, actionIndex int, activeUnitID string, moraleTested map[string]bool) CombatRoundResult {
+	return e.resolveCombatRoundWithShielding(g, engagement, actionIndex, activeUnitID, moraleTested, -1)
+}
+
+func (e *Engine) resolveCombatRoundWithShielding(g *Game, engagement CombatEngagement, actionIndex int, activeUnitID string, moraleTested map[string]bool, shieldingLevel int) CombatRoundResult {
 	attacker, attackerOK := findUnit(g, engagement.AttackerUnitID)
 	defender, defenderOK := findUnit(g, engagement.DefenderUnitID)
 	result := CombatRoundResult{EngagementID: engagement.ID}
@@ -1714,39 +3005,144 @@ func (e *Engine) resolveCombatRound(g *Game, engagement CombatEngagement, action
 	}
 	initializeMiniHealth(attacker)
 	initializeMiniHealth(defender)
+	shieldingUnit, maxShielding := combatShieldingUnit(*attacker, *defender, engagement, activeUnitID)
+	if shieldingLevel < 0 && shieldingUnit != nil && maxShielding > 0 {
+		options := make([]ChoiceOption, 0, maxShielding+1)
+		for level := 0; level <= maxShielding; level++ {
+			value := level
+			options = append(options, ChoiceOption{ID: fmt.Sprintf("shield:%d", level), Label: fmt.Sprintf("Use Shielding %d", level), Value: &value})
+		}
+		actionType := ActionActivate
+		if engagement.CreatedActionIndex == actionIndex {
+			actionType = ActionMove
+		}
+		g.PendingChoice = &PendingChoice{Kind: "shielding_combat", PlayerID: shieldingUnit.PlayerID, UnitID: shieldingUnit.ID, Prompt: "Choose how much Shielding to use in combat.", Options: options}
+		g.StagedResolution = &StagedResolution{
+			Kind: "combat", Stage: "shielding", Request: ActionRequest{PlayerID: g.CommandChainPlayer(), UnitID: activeUnitID, Type: actionType},
+			ActionIndex: actionIndex, ActiveUnitID: activeUnitID, Engagement: &engagement,
+		}
+		if active, ok := findUnit(g, activeUnitID); ok {
+			g.StagedResolution.Request.PlayerID = active.PlayerID
+		}
+		g.Phase = "pending_choice"
+		return result
+	}
+	if shieldingLevel < 0 {
+		shieldingLevel = 0
+	}
+	shieldingLevel = min(shieldingLevel, maxShielding)
+	attackerReduction := 0
+	defenderReduction := 0
+	if shieldingUnit != nil {
+		attackerReduction = shieldingLevel
+		defenderReduction = shieldingLevel
+	}
+	result.Attacker = e.combatSideResultWithReduction(g, attacker, defender, CombatFaceFront, engagement.DefenderFace, activeUnitID, engagement.DefenderFortified, attackerReduction)
+	result.Defender = e.combatSideResultWithReduction(g, defender, attacker, engagement.DefenderFace, CombatFaceFront, activeUnitID, false, defenderReduction)
+	actionType := ActionActivate
+	if engagement.CreatedActionIndex == actionIndex {
+		actionType = ActionMove
+	}
+	if offerWildChargeChoice(g, &result, engagement, actionIndex, activeUnitID, actionType) {
+		return result
+	}
+	e.continueCombatResolution(g, engagement, actionIndex, activeUnitID, moraleTested, &result)
+	return result
+}
 
-	result.Attacker = e.combatSideResult(g, attacker, defender, CombatFaceFront, engagement.DefenderFace, activeUnitID, engagement.DefenderFortified)
-	result.Defender = e.combatSideResult(g, defender, attacker, engagement.DefenderFace, CombatFaceFront, activeUnitID, false)
+func combatShieldingUnit(attacker, defender Unit, engagement CombatEngagement, activeUnitID string) (*Unit, int) {
+	if defender.ID != activeUnitID && engagement.DefenderFace == CombatFaceFront {
+		if level := min(unitAbilityLevel(defender, "Shielding"), max(0, combatDiceCount(defender, engagement.DefenderFace)-1)); level > 0 {
+			copy := defender
+			return &copy, level
+		}
+	}
+	if attacker.ID != activeUnitID {
+		if level := min(unitAbilityLevel(attacker, "Shielding"), max(0, combatDiceCount(attacker, CombatFaceFront)-1)); level > 0 {
+			copy := attacker
+			return &copy, level
+		}
+	}
+	return nil, 0
+}
 
-	defenderHits := applyHitsToUnit(defender, result.Attacker.Hits)
-	attackerHits := applyHitsToUnit(attacker, result.Defender.Hits)
+func offerWildChargeChoice(g *Game, result *CombatRoundResult, engagement CombatEngagement, actionIndex int, activeUnitID, actionType string) bool {
+	active, ok := findUnit(g, activeUnitID)
+	if !ok || !hasSpecialAbility(*active, "Wild Charge") || g.CurrentActivation == nil || specialUsed(*g.CurrentActivation, "Wild Charge") {
+		return false
+	}
+	side := &result.Attacker
+	if result.Defender.UnitID == activeUnitID {
+		side = &result.Defender
+	}
+	options := []ChoiceOption{{ID: ChoiceDecline, Label: "Keep all rolls"}}
+	for _, die := range side.Dice {
+		index := die.Index
+		options = append(options, ChoiceOption{ID: fmt.Sprintf("reroll:%d", die.Index), Label: fmt.Sprintf("Reroll %s die %d (%d)", die.Kind, die.Index+1, die.Value), DieIndex: &index})
+	}
+	g.PendingChoice = &PendingChoice{Kind: "wild_charge", PlayerID: active.PlayerID, UnitID: active.ID, Prompt: "Choose one Combat Die to reroll with Wild Charge, or decline.", Options: options}
+	g.StagedResolution = &StagedResolution{
+		Kind: "combat", Stage: "wild_charge", Request: ActionRequest{PlayerID: active.PlayerID, UnitID: active.ID, Type: actionType},
+		ActionIndex: actionIndex, ActiveUnitID: activeUnitID, Engagement: &engagement, Combat: result, WildChargeUnitID: activeUnitID,
+	}
+	g.Phase = "pending_choice"
+	return true
+}
+
+func (e *Engine) continueCombatResolution(g *Game, engagement CombatEngagement, actionIndex int, activeUnitID string, moraleTested map[string]bool, result *CombatRoundResult) {
+	attacker, attackerOK := findUnit(g, engagement.AttackerUnitID)
+	defender, defenderOK := findUnit(g, engagement.DefenderUnitID)
+	if !attackerOK || !defenderOK {
+		return
+	}
+	actionType := ActionActivate
+	if engagement.CreatedActionIndex == actionIndex {
+		actionType = ActionMove
+	}
+	if !result.Attacker.ChampionChoiceResolved {
+		result.Attacker.ChampionChoiceResolved = true
+		if championOfficerChoice(g, *attacker, *defender, result.Attacker.Dice, result.Attacker.TargetNumber, "combat", ActionRequest{PlayerID: attacker.PlayerID, UnitID: activeUnitID, Type: actionType}, result, nil) {
+			g.StagedResolution.Stage = "champion_attacker"
+			g.StagedResolution.Engagement = &engagement
+			g.StagedResolution.ActiveUnitID = activeUnitID
+			g.StagedResolution.ActionIndex = actionIndex
+			return
+		}
+	}
+	if !result.Defender.ChampionChoiceResolved {
+		result.Defender.ChampionChoiceResolved = true
+		if championOfficerChoice(g, *defender, *attacker, result.Defender.Dice, result.Defender.TargetNumber, "combat", ActionRequest{PlayerID: defender.PlayerID, UnitID: activeUnitID, Type: actionType}, result, nil) {
+			g.StagedResolution.Stage = "champion_defender"
+			g.StagedResolution.Engagement = &engagement
+			g.StagedResolution.ActiveUnitID = activeUnitID
+			g.StagedResolution.ActionIndex = actionIndex
+			return
+		}
+	}
+	defenderHits := applyCombatSideHits(defender, result.Attacker)
+	attackerHits := applyCombatSideHits(attacker, result.Defender)
 	result.Casualties = append(result.Casualties, defenderHits.Casualties...)
 	result.Casualties = append(result.Casualties, attackerHits.Casualties...)
 	removeUnitIfNoActiveMinis(defender)
 	removeUnitIfNoActiveMinis(attacker)
-
 	if moraleTested == nil {
 		moraleTested = moraleTestedThisRound(g)
 	}
-	if moraleRequired(*defender, defenderHits) {
-		if activeMiniCount(*defender) > 0 {
-			if morale, ok := e.resolveMoraleOnce(g, defender, false, moraleTested); ok {
-				result.MoraleTests = append(result.MoraleTests, morale)
-			}
-		}
-		if defender.Broken {
-			result.MoraleTests = append(result.MoraleTests, e.resolveBrokenCascade(g, defender.ID, moraleTested)...)
+	if moraleRequired(*defender, defenderHits) && activeMiniCount(*defender) > 0 {
+		if morale, ok := e.resolveMoraleOnce(g, defender, false, moraleTested, *attacker); ok {
+			result.MoraleTests = append(result.MoraleTests, morale)
 		}
 	}
-	if moraleRequired(*attacker, attackerHits) {
-		if activeMiniCount(*attacker) > 0 {
-			if morale, ok := e.resolveMoraleOnce(g, attacker, false, moraleTested); ok {
-				result.MoraleTests = append(result.MoraleTests, morale)
-			}
+	if defender.Broken {
+		result.MoraleTests = append(result.MoraleTests, e.resolveBrokenCascade(g, defender.ID, moraleTested)...)
+	}
+	if moraleRequired(*attacker, attackerHits) && activeMiniCount(*attacker) > 0 {
+		if morale, ok := e.resolveMoraleOnce(g, attacker, false, moraleTested, *defender); ok {
+			result.MoraleTests = append(result.MoraleTests, morale)
 		}
-		if attacker.Broken {
-			result.MoraleTests = append(result.MoraleTests, e.resolveBrokenCascade(g, attacker.ID, moraleTested)...)
-		}
+	}
+	if attacker.Broken {
+		result.MoraleTests = append(result.MoraleTests, e.resolveBrokenCascade(g, attacker.ID, moraleTested)...)
 	}
 	result.BrokenUnits = append(result.BrokenUnits, brokenUnitsFromMorale(result.MoraleTests)...)
 	if defender.Broken {
@@ -1755,10 +3151,9 @@ func (e *Engine) resolveCombatRound(g *Game, engagement CombatEngagement, action
 	if attacker.Broken {
 		result.BrokenUnits = appendUniqueString(result.BrokenUnits, attacker.ID)
 	}
-
 	if attacker.Broken || defender.Broken || activeMiniCount(*attacker) == 0 || activeMiniCount(*defender) == 0 {
 		deactivateEngagement(g, engagement.ID)
-		return result
+		return
 	}
 	if result.Attacker.Hits > result.Defender.Hits {
 		result.WinnerUnitID = attacker.ID
@@ -1772,28 +3167,42 @@ func (e *Engine) resolveCombatRound(g *Game, engagement CombatEngagement, action
 		result.TiePushback = applyTiePushback(g, *attacker, *defender)
 		deactivateEngagement(g, engagement.ID)
 	}
+}
+
+func applyCombatSideHits(target *Unit, side CombatSideResult) hitApplication {
+	if !side.ChampionTargetOfficer {
+		return applyHitsToUnit(target, side.Hits)
+	}
+	normalHits := 0
+	championHits := 0
+	for _, die := range side.Dice {
+		if die.Kind == "champion" {
+			championHits += die.Hits
+		} else {
+			normalHits += die.Hits
+		}
+	}
+	result := applyHitsToUnit(target, normalHits)
+	officer := applyHitsToOfficer(target, championHits)
+	result.Casualties = append(result.Casualties, officer.Casualties...)
+	result.Removed += officer.Removed
+	result.Damage += officer.Damage
 	return result
 }
 
 func (e *Engine) combatSideResult(g *Game, attacker, defender *Unit, ownContactFace, defenderFace, activeUnitID string, defenderFortified bool) CombatSideResult {
-	dice := combatDiceCount(*attacker, ownContactFace)
+	return e.combatSideResultWithReduction(g, attacker, defender, ownContactFace, defenderFace, activeUnitID, defenderFortified, 0)
+}
+
+func (e *Engine) combatSideResultWithReduction(g *Game, attacker, defender *Unit, ownContactFace, defenderFace, activeUnitID string, defenderFortified bool, reduction int) CombatSideResult {
+	originalDice := combatDiceCount(*attacker, ownContactFace)
+	diceCount := max(1, originalDice-reduction)
 	target, modifiers := combatTargetNumber(g, *attacker, *defender, ownContactFace, defenderFace, activeUnitID, defenderFortified)
-	rolls := make([]int, 0, dice)
-	hits := 0
-	for i := 0; i < dice; i++ {
-		roll := rollD10(g)
-		rolls = append(rolls, roll)
-		hits += hitsForRoll(roll, target)
-	}
+	dice, rolls, hits, championIndex := rollAttackDice(g, *attacker, diceCount, target)
 	return CombatSideResult{
-		UnitID:       attacker.ID,
-		PlayerID:     attacker.PlayerID,
-		ContactFace:  ownContactFace,
-		DiceCount:    dice,
-		TargetNumber: target,
-		Modifiers:    modifiers,
-		Rolls:        rolls,
-		Hits:         hits,
+		UnitID: attacker.ID, PlayerID: attacker.PlayerID, ContactFace: ownContactFace, DiceCount: diceCount,
+		TargetNumber: target, Modifiers: modifiers, Rolls: rolls, Dice: dice, ChampionDieIndex: championIndex,
+		ShieldingDiceLost: originalDice - diceCount, Hits: hits,
 	}
 }
 
@@ -1801,6 +3210,9 @@ func combatDiceCount(unit Unit, ownContactFace string) int {
 	multiplier := activeFullRanks(unit)
 	if ownContactFace == CombatFaceFront {
 		multiplier = activeFrontRankCount(unit)
+	}
+	if crew := unitAbilityLevel(unit, "Crew"); hasSpecialAbility(unit, "Artillery") && crew > 0 {
+		multiplier = crew
 	}
 	dice := unit.Stats.CD * multiplier
 	if dice < 1 {
@@ -1830,6 +3242,13 @@ func combatTargetNumber(g *Game, attacker, defender Unit, ownContactFace, defend
 	}
 	if attacker.Disordered {
 		add("attacker disordered", 1)
+	}
+	if attacker.ID == activeUnitID {
+		charge := unitAbilityLevel(attacker, "Charge")
+		if charge > 0 && hasSpecialAbility(defender, "Brace") {
+			add("Brace reduces Charge", 1)
+		}
+		add("Charge", -max(0, charge))
 	}
 	add("lower elevation", lowerElevationModifier(attacker, defender))
 	add("defender behind fortification", fortificationModifier(defenderFortified))
@@ -1871,36 +3290,93 @@ type hitApplication struct {
 func applyHitsToUnit(unit *Unit, hits int) hitApplication {
 	initializeMiniHealth(unit)
 	var result hitApplication
-	for i := 0; i < hits; i++ {
+	for range hits {
 		targetIndex := nextHitMiniIndex(*unit)
 		if targetIndex < 0 {
 			break
 		}
-		mini := &unit.Minis[targetIndex]
-		healthBefore := mini.HealthRemaining
-		mini.HealthRemaining--
-		healthAfter := mini.HealthRemaining
-		if healthAfter < 0 {
-			healthAfter = 0
-		}
-		result.Damage++
-		casualty := CasualtyResult{
-			UnitID:       unit.ID,
-			MiniKey:      mini.Key,
-			Damage:       1,
-			HealthBefore: healthBefore,
-			HealthAfter:  healthAfter,
-			WasOfficer:   mini.IsOfficer,
-		}
-		if mini.HealthRemaining <= 0 {
-			mini.HealthRemaining = 0
-			mini.Removed = true
+		casualty := applyHitToMini(unit, targetIndex)
+		result.Damage += casualty.Damage
+		if casualty.Removed {
 			result.Removed++
-			casualty.Removed = true
 		}
 		result.Casualties = append(result.Casualties, casualty)
 	}
 	return result
+}
+
+func applyHitsToOfficer(unit *Unit, hits int) hitApplication {
+	initializeMiniHealth(unit)
+	var result hitApplication
+	targetIndex := -1
+	for i := range unit.Minis {
+		if unit.Minis[i].IsOfficer && !unit.Minis[i].Removed && miniHealth(*unit, unit.Minis[i]) > 0 {
+			targetIndex = i
+			break
+		}
+	}
+	if targetIndex < 0 {
+		return result
+	}
+	for range hits {
+		if unit.Minis[targetIndex].Removed {
+			break
+		}
+		casualty := applyHitToMini(unit, targetIndex)
+		result.Damage += casualty.Damage
+		if casualty.Removed {
+			result.Removed++
+		}
+		result.Casualties = append(result.Casualties, casualty)
+	}
+	return result
+}
+
+func applyHitToMini(unit *Unit, targetIndex int) CasualtyResult {
+	mini := &unit.Minis[targetIndex]
+	healthBefore := mini.HealthRemaining
+	wasOfficer := mini.IsOfficer
+	mini.HealthRemaining--
+	healthAfter := max(0, mini.HealthRemaining)
+	casualty := CasualtyResult{
+		UnitID:       unit.ID,
+		MiniKey:      mini.Key,
+		Damage:       1,
+		HealthBefore: healthBefore,
+		HealthAfter:  healthAfter,
+		WasOfficer:   wasOfficer,
+	}
+	if mini.HealthRemaining <= 0 {
+		mini.HealthRemaining = 0
+		mini.Removed = true
+		casualty.Removed = true
+		if wasOfficer {
+			casualty.OfficerDied = true
+			casualty.PromotedOfficerMiniKey = promoteTemporaryOfficer(unit, targetIndex)
+		}
+	}
+	return casualty
+}
+
+func promoteTemporaryOfficer(unit *Unit, deadIndex int) string {
+	unit.OfficerDeaths++
+	unit.Minis[deadIndex].IsOfficer = false
+	unit.Minis[deadIndex].IsTemporaryOfficer = false
+	best := -1
+	for i, mini := range unit.Minis {
+		if mini.Removed || miniHealth(*unit, mini) <= 0 {
+			continue
+		}
+		if best < 0 || mini.Index > unit.Minis[best].Index {
+			best = i
+		}
+	}
+	if best < 0 {
+		return ""
+	}
+	unit.Minis[best].IsOfficer = true
+	unit.Minis[best].IsTemporaryOfficer = true
+	return unit.Minis[best].Key
 }
 
 func nextHitMiniIndex(unit Unit) int {
@@ -1942,10 +3418,10 @@ func removeUnitIfNoActiveMinis(unit *Unit) {
 	unit.Placed = false
 }
 
-func (e *Engine) resolveMoraleTest(g *Game, unit *Unit, cascade bool) MoraleTestResult {
+func (e *Engine) resolveMoraleTest(g *Game, unit *Unit, cascade bool, conflict ...Unit) MoraleTestResult {
 	target, modifiers := moraleTargetNumber(*unit, cascade, false)
-	rolls := []int{rollD10(g), rollD10(g)}
-	passed := rolls[0] >= target || rolls[1] >= target
+	rolls := rollMoraleDice(g, *unit, conflict...)
+	passed := anyRollPasses(rolls, target)
 	outcome := "passed"
 	wasDisordered := unit.Disordered
 	if !passed {
@@ -1960,32 +3436,23 @@ func (e *Engine) resolveMoraleTest(g *Game, unit *Unit, cascade bool) MoraleTest
 		}
 	}
 	return MoraleTestResult{
-		UnitID:       unit.ID,
-		Rolls:        rolls,
-		TargetNumber: target,
-		Modifiers:    modifiers,
-		Passed:       passed,
-		Cascade:      cascade,
-		Outcome:      outcome,
+		UnitID: unit.ID, Rolls: rolls, TargetNumber: target, Modifiers: modifiers,
+		Passed: passed, Cascade: cascade, Outcome: outcome,
 	}
 }
 
-func (e *Engine) resolveMoraleOnce(g *Game, unit *Unit, cascade bool, tested map[string]bool) (MoraleTestResult, bool) {
+func (e *Engine) resolveMoraleOnce(g *Game, unit *Unit, cascade bool, tested map[string]bool, conflict ...Unit) (MoraleTestResult, bool) {
 	if tested[unit.ID] {
 		return MoraleTestResult{}, false
 	}
-	morale := e.resolveMoraleTest(g, unit, cascade)
 	tested[unit.ID] = true
+	morale := e.resolveMoraleTest(g, unit, cascade, conflict...)
 	return morale, true
 }
 
 func moraleTargetNumber(unit Unit, cascade, shooting bool) (int, []CombatModifier) {
 	target := unit.Stats.A
 	var modifiers []CombatModifier
-	if len(unit.Minis) == 1 || cascade {
-		return target, modifiers
-	}
-	fullRanks := activeFullRanks(unit)
 	add := func(label string, value int) {
 		if value == 0 {
 			return
@@ -1993,6 +3460,11 @@ func moraleTargetNumber(unit Unit, cascade, shooting bool) (int, []CombatModifie
 		modifiers = append(modifiers, CombatModifier{Label: label, Value: value})
 		target += value
 	}
+	add("Courage", -unitAbilityLevel(unit, "Courage"))
+	if len(unit.Minis) == 1 || cascade {
+		return target, modifiers
+	}
+	fullRanks := activeFullRanks(unit)
 	add("casualties", -casualtyCount(unit))
 	if unit.Disordered {
 		add("disordered", -1)
@@ -2010,6 +3482,28 @@ func moraleTargetNumber(unit Unit, cascade, shooting bool) (int, []CombatModifie
 		add("shooting attack", 1)
 	}
 	return target, modifiers
+}
+
+func rollMoraleDice(g *Game, unit Unit, conflict ...Unit) []int {
+	count := 2 - unit.OfficerDeaths + commanderAuraBonus(g, unit)
+	if len(conflict) > 0 && hasSpecialAbility(conflict[0], "Horrific") {
+		count--
+	}
+	count = max(1, min(3, count))
+	rolls := make([]int, count)
+	for i := range count {
+		rolls[i] = rollD10(g)
+	}
+	return rolls
+}
+
+func anyRollPasses(rolls []int, target int) bool {
+	for _, roll := range rolls {
+		if roll >= target {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Engine) resolveBrokenCascade(g *Game, brokenUnitID string, tested map[string]bool) []MoraleTestResult {
@@ -2065,6 +3559,8 @@ func markMoraleTestsInResult(tested map[string]bool, result any) {
 	markMoraleTestsInCombat(tested, value["combatRound"])
 	markMoraleTestsInCombat(tested, value["movement"])
 	markMoraleTestsInCombat(tested, value["shooting"])
+	markMoraleTestsInCombat(tested, value["combat"])
+	markMoraleTestsInCombat(tested, value["fireBreath"])
 	if rounds, ok := value["combatRounds"].([]CombatRoundResult); ok {
 		for _, round := range rounds {
 			markMoraleTestsInCombat(tested, round)
@@ -2340,8 +3836,11 @@ func NormalizeGame(g *Game) {
 }
 
 func LegalActions(g *Game) []string {
-	if g.Phase == "complete" {
+	if g == nil || g.Phase == "complete" {
 		return nil
+	}
+	if g.PendingChoice != nil {
+		return []string{ActionResolveChoice}
 	}
 	if g.PendingCombatChoice != nil {
 		return []string{ActionCombatPushback}
@@ -2352,9 +3851,29 @@ func LegalActions(g *Game) []string {
 	if g.CurrentActivation == nil {
 		return []string{ActionActivate}
 	}
-	actions := []string{ActionMove, ActionPivot, ActionAboutFace}
+	unit, ok := findUnit(g, g.CurrentActivation.UnitID)
+	if !ok {
+		return []string{ActionMove, ActionPivot, ActionAboutFace, ActionSkip}
+	}
+	actions := []string{ActionPivot, ActionAboutFace}
+	if !hasSpecialAbility(*unit, "Artillery") || !artilleryShotThisActivation(*g.CurrentActivation) {
+		actions = append([]string{ActionMove}, actions...)
+	}
 	if len(legalShootTargets(g)) > 0 {
 		actions = append(actions, ActionShoot)
+	}
+	if hasSpecialAbility(*unit, "Discorporate") && g.CurrentActivation.Success && !g.CurrentActivation.LimitedToSimpleAction &&
+		g.CurrentActivation.ActionsRemaining == 2 && g.CurrentActivation.MovesTaken == 0 && g.CurrentActivation.ShotsTaken == 0 {
+		actions = append(actions, ActionDiscorporate)
+	}
+	specialTargets := legalSpecialActionTargets(g, 300)
+	fireBreathTargets := legalFireBreathTargets(g, 300)
+	if len(fireBreathTargets) > 0 && hasSpecialAbility(*unit, "Fire Breath") && !specialUsed(*g.CurrentActivation, "Fire Breath") &&
+		(!hasSpecialAbility(*unit, "Artillery") || g.CurrentActivation.MovesTaken == 0) {
+		actions = append(actions, ActionFireBreath)
+	}
+	if len(specialTargets) > 0 && hasSpecialAbility(*unit, "Poisonous Breath") && !specialUsed(*g.CurrentActivation, "Poisonous Breath") {
+		actions = append(actions, ActionPoisonousBreath)
 	}
 	actions = append(actions, ActionSkip)
 	return actions
@@ -2821,6 +4340,9 @@ func miniByKey(unit *Unit, key string) (Mini, bool) {
 }
 
 func unitActivatedThisRound(g *Game, unitID string) bool {
+	if unit, ok := findUnit(g, unitID); ok && unit.LastActivatedRound == g.Round {
+		return true
+	}
 	for i := len(g.ActionHistory) - 1; i >= 0; i-- {
 		rec := g.ActionHistory[i]
 		if rec.Round != g.Round {
@@ -2838,6 +4360,7 @@ func advanceTurn(g *Game) {
 		return
 	}
 	if allUnitsActivated(g) {
+		expireRoundTags(g, g.Round)
 		g.Round++
 		g.ActivePlayer = g.FirstPlayer
 		return
@@ -2870,17 +4393,11 @@ func playerHasUnactivatedUnit(g *Game, playerID int) bool {
 }
 
 func allUnitsActivated(g *Game) bool {
-	seen := map[string]bool{}
-	for _, rec := range g.ActionHistory {
-		if rec.Round == g.Round && rec.Type == ActionActivate {
-			seen[rec.UnitID] = true
-		}
-	}
 	for _, unit := range g.Units {
 		if unit.Broken || !unit.Placed || activeMiniCount(unit) == 0 {
 			continue
 		}
-		if !seen[unit.ID] {
+		if !unitActivatedThisRound(g, unit.ID) {
 			return false
 		}
 	}
@@ -2911,6 +4428,9 @@ func completeGame(g *Game, winnerPlayerID int) {
 	g.Phase = "complete"
 	g.CurrentActivation = nil
 	g.PendingCombatChoice = nil
+	g.PendingChoice = nil
+	g.CommandChain = nil
+	g.StagedResolution = nil
 	for i := range g.Engagements {
 		g.Engagements[i].Active = false
 	}
@@ -2946,6 +4466,16 @@ func miniMaxHealth(unit Unit) int {
 	return DefaultMiniHealth
 }
 
+func miniProfileMaxHealth(unit Unit, mini Mini) int {
+	if mini.Stats.H > 0 {
+		return mini.Stats.H
+	}
+	if mini.MaxHealth > 0 {
+		return mini.MaxHealth
+	}
+	return miniMaxHealth(unit)
+}
+
 func miniStartingHealth(unit Unit) int {
 	maxHealth := miniMaxHealth(unit)
 	if unit.CurrentHealthSet && unit.CurrentHealth <= 0 {
@@ -2958,13 +4488,12 @@ func miniStartingHealth(unit Unit) int {
 }
 
 func initializeMiniHealth(unit *Unit) {
-	startingHealth := miniStartingHealth(*unit)
 	for i := range unit.Minis {
 		if unit.Minis[i].Removed {
 			continue
 		}
 		if unit.Minis[i].HealthRemaining <= 0 {
-			unit.Minis[i].HealthRemaining = startingHealth
+			unit.Minis[i].HealthRemaining = miniProfileMaxHealth(*unit, unit.Minis[i])
 		}
 	}
 }
@@ -2973,7 +4502,10 @@ func miniHealth(unit Unit, mini Mini) int {
 	if mini.HealthRemaining > 0 {
 		return mini.HealthRemaining
 	}
-	return miniMaxHealth(unit)
+	if mini.Removed {
+		return 0
+	}
+	return miniProfileMaxHealth(unit, mini)
 }
 
 func activeMiniCount(unit Unit) int {

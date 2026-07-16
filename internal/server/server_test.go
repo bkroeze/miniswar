@@ -64,6 +64,36 @@ func TestHealthcheckIncludesUptime(t *testing.T) {
 	}
 }
 
+func TestCatalogAPIIncludesDefaultedAndExplicitRace(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	res := request(t, New(st, game.NewEngine(1)).Routes(), http.MethodGet, "/api/catalog/units?nation=Dwarf", "")
+	if res.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", res.Code, res.Body.String())
+	}
+	var got struct {
+		OK    bool                `json:"ok"`
+		Units []store.CatalogUnit `json:"units"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.OK {
+		t.Fatalf("catalog response = %#v", got)
+	}
+	races := make(map[string]string, len(got.Units))
+	for _, unit := range got.Units {
+		races[unit.UnitName] = unit.Race
+	}
+	if races["Dwarf Warrior"] != "Dwarf" || races["Indrik"] != "Indrik" {
+		t.Fatalf("catalog races = Dwarf Warrior %q, Indrik %q", races["Dwarf Warrior"], races["Indrik"])
+	}
+}
+
 func TestCreateGameRejectsInvalidSetupWithoutPersisting(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "test.sqlite"))
 	if err != nil {
@@ -404,7 +434,14 @@ func TestHTTPShootActionPersistsFeedbackRejectsRepeatAndRewinds(t *testing.T) {
 	g.Units[1].X = 100
 	g.Units[1].Y = 100
 	g.Units[1].FacingDeg = 180
-	beforeTargetMiniHealth := unitByID(g, "u2").Minis[0].HealthRemaining
+	totalHealth := func(unit game.Unit) int {
+		total := 0
+		for _, mini := range unit.Minis {
+			total += mini.HealthRemaining
+		}
+		return total
+	}
+	beforeTargetHealth := totalHealth(unitByID(g, "u2"))
 	if err := st.SaveGame(g); err != nil {
 		t.Fatal(err)
 	}
@@ -419,7 +456,40 @@ func TestHTTPShootActionPersistsFeedbackRejectsRepeatAndRewinds(t *testing.T) {
 		t.Fatal(err)
 	}
 	if shot.Action == nil || shot.Action.Type != game.ActionShoot {
-		t.Fatalf("action = %#v, want shoot record", shot.Action)
+		t.Fatalf("action = %#v, want staged shoot record", shot.Action)
+	}
+	shootActionIndex := shot.Action.Index
+	if shot.Game.PendingChoice == nil || shot.Game.PendingChoice.Kind != "shielding_shoot" || shot.Game.PendingChoice.PlayerID != 2 {
+		t.Fatalf("pending choice = %#v, want defender Shielding choice", shot.Game.PendingChoice)
+	}
+	if shot.Game.CurrentActivation == nil || shot.Game.CurrentActivation.ActionsRemaining != 2 || shot.Game.CurrentActivation.ShotsTaken != 0 {
+		t.Fatalf("activation during staged shot = %#v, want action unconsumed", shot.Game.CurrentActivation)
+	}
+	if totalHealth(unitByID(shot.Game, "u2")) != beforeTargetHealth {
+		t.Fatal("staged shot applied damage before Shielding choice")
+	}
+	choice := ""
+	for _, option := range shot.Game.PendingChoice.Options {
+		if option.Value != nil && *option.Value == 1 {
+			choice = option.ID
+			break
+		}
+	}
+	if choice == "" {
+		t.Fatalf("Shielding choice options = %#v, want level 1", shot.Game.PendingChoice.Options)
+	}
+	res = request(t, srv, http.MethodPost, "/api/games/"+g.ID+"/actions",
+		`{"playerId":2,"unitId":"u2","type":"resolve_choice","choice":"`+choice+`"}`)
+	if res.Code != http.StatusOK {
+		t.Fatalf("resolve Shielding status %d: %s", res.Code, res.Body.String())
+	}
+	var resolved game.APIResponse
+	if err := json.Unmarshal(res.Body.Bytes(), &resolved); err != nil {
+		t.Fatal(err)
+	}
+	shot = resolved
+	if shot.Action == nil || shot.Action.Type != game.ActionResolveChoice {
+		t.Fatalf("action = %#v, want Shielding choice record", shot.Action)
 	}
 	actionResult := shot.Action.Result.(map[string]any)
 	shootingResult, ok := actionResult["shooting"].(map[string]any)
@@ -435,8 +505,8 @@ func TestHTTPShootActionPersistsFeedbackRejectsRepeatAndRewinds(t *testing.T) {
 	if containsLegalAction(shot.LegalActions, game.ActionShoot) {
 		t.Fatalf("legal actions after shot = %v, want no repeat shoot action", shot.LegalActions)
 	}
-	if unitByID(shot.Game, "u2").Minis[0].HealthRemaining >= beforeTargetMiniHealth {
-		t.Fatalf("target mini health = %d, want less than %d", unitByID(shot.Game, "u2").Minis[0].HealthRemaining, beforeTargetMiniHealth)
+	if got := totalHealth(unitByID(shot.Game, "u2")); got >= beforeTargetHealth {
+		t.Fatalf("target total health = %d, want less than %d; shooting=%#v", got, beforeTargetHealth, shootingResult)
 	}
 	if !strings.Contains(strings.Join(shot.Messages, "\n"), "Shot u2 with Bow") {
 		t.Fatalf("shoot response missing feedback message: %v", shot.Messages)
@@ -444,11 +514,11 @@ func TestHTTPShootActionPersistsFeedbackRejectsRepeatAndRewinds(t *testing.T) {
 
 	assertJSONError(t, request(t, srv, http.MethodPost, "/api/games/"+g.ID+"/actions", `{"playerId":1,"unitId":"u1","type":"shoot","targetUnitId":"u2"}`), http.StatusBadRequest, "unit has already shot this activation")
 	afterRejectedRepeat := getGame(t, srv, g.ID)
-	if len(afterRejectedRepeat.ActionHistory) != 1 || unitByID(afterRejectedRepeat, "u2").Minis[0].HealthRemaining != unitByID(shot.Game, "u2").Minis[0].HealthRemaining {
+	if len(afterRejectedRepeat.ActionHistory) != 2 || totalHealth(unitByID(afterRejectedRepeat, "u2")) != totalHealth(unitByID(shot.Game, "u2")) {
 		t.Fatalf("rejected repeat shot mutated game: actions=%d target=%#v", len(afterRejectedRepeat.ActionHistory), unitByID(afterRejectedRepeat, "u2"))
 	}
 
-	res = request(t, srv, http.MethodPost, "/api/games/"+g.ID+"/rewind", `{"actionIndex":`+itoa(shot.Action.Index)+`}`)
+	res = request(t, srv, http.MethodPost, "/api/games/"+g.ID+"/rewind", `{"actionIndex":`+itoa(shootActionIndex)+`}`)
 	if res.Code != http.StatusOK {
 		t.Fatalf("rewind shot status %d: %s", res.Code, res.Body.String())
 	}
@@ -456,7 +526,7 @@ func TestHTTPShootActionPersistsFeedbackRejectsRepeatAndRewinds(t *testing.T) {
 	if err := json.Unmarshal(res.Body.Bytes(), &rewound); err != nil {
 		t.Fatal(err)
 	}
-	if len(rewound.Game.ActionHistory) != 0 || rewound.Game.CurrentActivation == nil || rewound.Game.CurrentActivation.ShotsTaken != 0 || unitByID(rewound.Game, "u2").Minis[0].HealthRemaining != beforeTargetMiniHealth {
+	if len(rewound.Game.ActionHistory) != 0 || rewound.Game.CurrentActivation == nil || rewound.Game.CurrentActivation.ShotsTaken != 0 || totalHealth(unitByID(rewound.Game, "u2")) != beforeTargetHealth {
 		t.Fatalf("rewind shot got actions=%d activation=%#v target=%#v, want active pre-shot state", len(rewound.Game.ActionHistory), rewound.Game.CurrentActivation, unitByID(rewound.Game, "u2"))
 	}
 }
@@ -1438,6 +1508,206 @@ func TestPatchArmyUnitPreservesOmittedFields(t *testing.T) {
 	if line.Moniker != "New Name" || line.MiniCount != 3 || line.CurrentHealth != 2 {
 		t.Fatalf("patched line = %#v, want changed moniker and preserved count/health", line)
 	}
+}
+
+func TestAttachmentLineAPIAcceptsPreservesAndClearsParent(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	parentCatalog := serverCatalogUnitNamed(t, st, "Dwarf", "Dwarf Warrior")
+	championCatalog := serverCatalogUnitNamed(t, st, "Dwarf", "Dwarf Champion")
+
+	template, err := st.CreateArmyTemplate("Template", 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template, err = st.AddTemplateUnit(template.ID, parentCatalog.ID, "Template Parent", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template, err = st.AddTemplateUnit(template.ID, championCatalog.ID, "Template Champion", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	templateParentID := template.Units[0].ID
+	templateChampionID := template.Units[1].ID
+
+	army, err := st.CreateArmy("Army", 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	army, err = st.AddArmyUnit(army.ID, parentCatalog.ID, "Army Parent", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	armyParentID := army.Units[0].ID
+	srv := New(st, game.NewEngine(1)).Routes()
+
+	res := request(t, srv, http.MethodPatch, "/api/army-templates/"+template.ID+"/units/"+templateChampionID,
+		`{"attachedToUnitId":"`+templateParentID+`"}`)
+	if res.Code != http.StatusOK {
+		t.Fatalf("template attach status %d: %s", res.Code, res.Body.String())
+	}
+	var templateResponse struct {
+		Template store.ArmyTemplate `json:"template"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &templateResponse); err != nil {
+		t.Fatal(err)
+	}
+	if got := templateResponse.Template.Units[1].AttachedToUnitID; got == nil || *got != templateParentID {
+		t.Fatalf("template attachedToUnitId = %#v", got)
+	}
+
+	res = request(t, srv, http.MethodPatch, "/api/army-templates/"+template.ID+"/units/"+templateChampionID,
+		`{"moniker":"Renamed Template Champion"}`)
+	if res.Code != http.StatusOK {
+		t.Fatalf("template omitted attachment patch status %d: %s", res.Code, res.Body.String())
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &templateResponse); err != nil {
+		t.Fatal(err)
+	}
+	if got := templateResponse.Template.Units[1].AttachedToUnitID; got == nil || *got != templateParentID {
+		t.Fatalf("template omitted attachedToUnitId was not preserved: %#v", got)
+	}
+	res = request(t, srv, http.MethodPatch, "/api/army-templates/"+template.ID+"/units/"+templateChampionID,
+		`{"attachedToUnitId":null}`)
+	if res.Code != http.StatusOK {
+		t.Fatalf("template detach status %d: %s", res.Code, res.Body.String())
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &templateResponse); err != nil {
+		t.Fatal(err)
+	}
+	if templateResponse.Template.Units[1].AttachedToUnitID != nil {
+		t.Fatalf("template detach response = %s", res.Body.String())
+	}
+
+	res = request(t, srv, http.MethodPost, "/api/armies/"+army.ID+"/units",
+		`{"catalogUnitId":"`+championCatalog.ID+`","moniker":"Army Champion","miniCount":1,"attachedToUnitId":"`+armyParentID+`"}`)
+	if res.Code != http.StatusCreated {
+		t.Fatalf("army attach status %d: %s", res.Code, res.Body.String())
+	}
+	var armyResponse struct {
+		Army store.Army `json:"army"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &armyResponse); err != nil {
+		t.Fatal(err)
+	}
+	attached := armyResponse.Army.Units[1]
+	if attached.AttachedToUnitID == nil || *attached.AttachedToUnitID != armyParentID {
+		t.Fatalf("army attachedToUnitId = %#v", attached.AttachedToUnitID)
+	}
+
+	res = request(t, srv, http.MethodPatch, "/api/armies/"+army.ID+"/units/"+attached.ID, `{"moniker":"Renamed Champion"}`)
+	if res.Code != http.StatusOK {
+		t.Fatalf("omitted attachment patch status %d: %s", res.Code, res.Body.String())
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &armyResponse); err != nil {
+		t.Fatal(err)
+	}
+	if got := armyResponse.Army.Units[1].AttachedToUnitID; got == nil || *got != armyParentID {
+		t.Fatalf("omitted attachedToUnitId was not preserved: %#v", got)
+	}
+
+	res = request(t, srv, http.MethodPatch, "/api/armies/"+army.ID+"/units/"+attached.ID, `{"attachedToUnitId":null}`)
+	if res.Code != http.StatusOK {
+		t.Fatalf("detach status %d: %s", res.Code, res.Body.String())
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &armyResponse); err != nil {
+		t.Fatal(err)
+	}
+	if armyResponse.Army.Units[1].AttachedToUnitID != nil || !strings.Contains(res.Body.String(), `"attachedToUnitId":null`) {
+		t.Fatalf("detach response = %s", res.Body.String())
+	}
+
+	res = request(t, srv, http.MethodPost, "/api/armies/"+army.ID+"/units",
+		`{"catalogUnitId":"`+parentCatalog.ID+`","miniCount":1,"attachedToUnitId":"`+armyParentID+`"}`)
+	if res.Code != http.StatusBadRequest {
+		t.Fatalf("invalid attachment status %d: %s", res.Code, res.Body.String())
+	}
+	var invalid game.APIResponse
+	if err := json.Unmarshal(res.Body.Bytes(), &invalid); err != nil {
+		t.Fatal(err)
+	}
+	if invalid.OK || len(invalid.Errors) != 1 || !strings.Contains(invalid.Errors[0], "must have Champion or Command") {
+		t.Fatalf("invalid attachment JSON = %#v", invalid)
+	}
+
+	res = request(t, srv, http.MethodPatch, "/api/armies/"+army.ID+"/units/"+attached.ID, `{"attachedToUnitId":42}`)
+	if res.Code != http.StatusBadRequest {
+		t.Fatalf("invalid nullable field status %d: %s", res.Code, res.Body.String())
+	}
+}
+
+func TestCreateGameFromSavedArmyComposesAttachedMini(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	parentCatalog := serverCatalogUnitNamed(t, st, "Dwarf", "Dwarf Warrior")
+	championCatalog := serverCatalogUnitNamed(t, st, "Dwarf", "Dwarf Champion")
+	army, err := st.CreateArmy("Attached Army", 300)
+	if err != nil {
+		t.Fatal(err)
+	}
+	army, err = st.AddArmyUnit(army.ID, parentCatalog.ID, "Stone Guard", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentID := army.Units[0].ID
+	army, err = st.AddArmyUnitAttached(army.ID, championCatalog.ID, "Thane", 1, &parentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attachedID := army.Units[1].ID
+
+	srv := New(st, game.NewEngine(7)).Routes()
+	res := request(t, srv, http.MethodPost, "/api/games",
+		`{"player1ArmyId":"`+army.ID+`","player2":{"baseWidthMm":25,"baseDepthMm":25,"count":5}}`)
+	if res.Code != http.StatusCreated {
+		t.Fatalf("create status %d: %s", res.Code, res.Body.String())
+	}
+	var created game.APIResponse
+	if err := json.Unmarshal(res.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	unit := firstUnitForPlayer(created.Game, 1)
+	if len(unit.Minis) != 5 {
+		t.Fatalf("parent minis = %d, want 4 ordinary plus attachment", len(unit.Minis))
+	}
+	var attached *game.Mini
+	for i := range unit.Minis {
+		if unit.Minis[i].IsAttachment {
+			attached = &unit.Minis[i]
+			break
+		}
+	}
+	if attached == nil {
+		t.Fatalf("game unit has no attached mini: %#v", unit.Minis)
+	}
+	if attached.Name != "Thane" || attached.ArmyUnitID != attachedID || attached.CatalogUnitID != championCatalog.ID || attached.Nation != "Dwarf" || attached.Race != "Dwarf" {
+		t.Fatalf("attached mini identity = %#v", attached)
+	}
+	if attached.MaxHealth != championCatalog.H || attached.HealthRemaining != championCatalog.H || attached.Stats.Pts != championCatalog.Pts {
+		t.Fatalf("attached mini health/stats = %#v", attached)
+	}
+}
+
+func serverCatalogUnitNamed(t *testing.T, st *store.Store, nation, name string) store.CatalogUnit {
+	t.Helper()
+	units, err := st.CatalogUnits(nation, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, unit := range units {
+		if unit.UnitName == name {
+			return unit
+		}
+	}
+	t.Fatalf("catalog unit %q not found", name)
+	return store.CatalogUnit{}
 }
 
 func TestArmyAPIMissingReferencesReturnClientErrors(t *testing.T) {

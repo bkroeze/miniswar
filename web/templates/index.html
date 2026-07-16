@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Miniswar</title>
-  <link rel="stylesheet" href="/static/app.css?v=landing-movebar-20260624">
-  <script defer src="/static/app.js?v=url-steps-movebar-20260624"></script>
+  <link rel="stylesheet" href="/static/app.css?v=rules-ui-20260714">
+  <script defer src="/static/app.js?v=rules-ui-20260714"></script>
   <script defer src="/static/alpine.min.js"></script>
 </head>
 <body x-data="miniswar" x-init="initGame()">
@@ -101,9 +101,41 @@
                   <dt>Status</dt>
                   <dd x-text="unitDetailStatus(detailUnit())"></dd>
                 </div>
+                <div>
+                  <dt>Officer</dt>
+                  <dd x-text="unitOfficerLabel(detailUnit())"></dd>
+                </div>
+                <div>
+                  <dt>Tags</dt>
+                  <dd x-text="unitTags(detailUnit()).join(', ') || 'None'"></dd>
+                </div>
+                <div>
+                  <dt>Special</dt>
+                  <dd x-text="unitSpecialLabel(detailUnit())"></dd>
+                </div>
               </dl>
+              <ul class="mini-profiles" aria-label="Officer and character figures">
+                <template x-for="profile in unitMiniProfiles(detailUnit())" :key="profile.key">
+                  <li>
+                    <strong x-text="profile.name"></strong>
+                    <span x-text="profile.summary"></span>
+                  </li>
+                </template>
+              </ul>
             </article>
           </template>
+        </section>
+        <section class="combat-choice pending-choice" x-show="pendingChoice()" x-cloak aria-live="assertive">
+          <h2 x-text="pendingChoice()?.prompt || 'Choice required'"></h2>
+          <p x-text="pendingChoice() ? `${actionLabel(pendingChoice().kind)} · player ${pendingChoice().playerId} · ${pendingChoice().unitId}` : ''"></p>
+          <div class="choice-grid">
+            <template x-for="option in pendingChoice()?.options || []" :key="option.id">
+              <button type="button" @click="resolveChoice(option)" :disabled="isReadOnlyGame()" :aria-label="`${option.label}${pendingChoiceOptionMeta(option) ? `: ${pendingChoiceOptionMeta(option)}` : ''}`">
+                <span x-text="option.label"></span>
+                <small x-show="pendingChoiceOptionMeta(option)" x-text="pendingChoiceOptionMeta(option)"></small>
+              </button>
+            </template>
+          </div>
         </section>
         <section class="combat-choice" x-show="pendingCombatChoice()" x-cloak>
           <h2>Combat Choice</h2>
@@ -111,6 +143,56 @@
           <div class="choice-grid">
             <template x-for="choice in pendingCombatChoice()?.choices || []" :key="choice">
               <button type="button" @click="resolveCombatChoice(choice)" :disabled="isReadOnlyGame()" x-text="combatChoiceLabel(choice)"></button>
+            </template>
+          </div>
+        </section>
+        <section class="action-panel" x-show="game && !isSetupPhase()" x-cloak aria-live="polite">
+          <h2>Legal Actions</h2>
+          <p class="action-hint" x-show="isReadOnlyGame()">This historical step is read-only.</p>
+          <p class="action-hint" x-show="pendingChoice()">Resolve the required choice before issuing another command.</p>
+          <p class="action-hint" x-show="game?.stagedResolution" x-text="stagedResolutionLabel()"></p>
+          <ul class="legal-actions">
+            <template x-for="action in legalActionSummaries()" :key="action.type">
+              <li>
+                <strong x-text="action.label"></strong>
+                <span x-show="action.constraints" x-text="action.constraints"></span>
+                <template x-for="target in action.targets" :key="target">
+                  <small x-text="target"></small>
+                </template>
+              </li>
+            </template>
+          </ul>
+          <div class="action-controls" x-show="game?.currentActivation">
+            <button type="button" x-show="canShoot()" @click="setActiveCommand('shoot')" :disabled="!canAct()" :aria-pressed="isCommandActive('shoot').toString()">Shoot</button>
+            <button type="button" x-show="hasLegalAction('discorporate')" @click="setActiveCommand('discorporate')" :disabled="!canUseAction('discorporate')" :aria-pressed="isCommandActive('discorporate').toString()">Discorporate</button>
+            <button type="button" x-show="actionTargets('fire_breath').length" @click="setActiveCommand('fire_breath')" :disabled="!canUseAction('fire_breath')" :aria-pressed="isCommandActive('fire_breath').toString()">Fire Breath</button>
+            <button type="button" x-show="actionTargets('poisonous_breath').length" @click="setActiveCommand('poisonous_breath')" :disabled="!canUseAction('poisonous_breath')" :aria-pressed="isCommandActive('poisonous_breath').toString()">Poisonous Breath</button>
+          </div>
+          <form class="discorporate-controls" x-show="isCommandActive('discorporate')" x-cloak @submit.prevent="submitDiscorporateAtPoint(discorporate)">
+            <fieldset :disabled="!canUseAction('discorporate')">
+              <legend>Discorporate destination</legend>
+              <div class="discorporate-coordinates">
+                <label for="discorporate-x">X (mm)
+                  <input id="discorporate-x" type="number" min="0" :max="battlemapWidth()" step="1" required x-model.number="discorporate.x" aria-describedby="discorporate-help" :disabled="!canUseAction('discorporate')">
+                </label>
+                <label for="discorporate-y">Y (mm)
+                  <input id="discorporate-y" type="number" min="0" :max="battlemapHeight()" step="1" required x-model.number="discorporate.y" aria-describedby="discorporate-help" :disabled="!canUseAction('discorporate')">
+                </label>
+              </div>
+              <label for="discorporate-facing">Facing after Discorporate
+                <select id="discorporate-facing" x-model.number="pivot.facingDeg" aria-describedby="discorporate-help" :disabled="!canUseAction('discorporate')">
+                  <template x-for="facing in [0,45,90,135,180,225,270,315]" :key="facing">
+                    <option :value="facing" x-text="`${facing}°`"></option>
+                  </template>
+                </select>
+              </label>
+              <small id="discorporate-help">Enter a destination within the battlemap, or keep the facing control and click the arena.</small>
+              <button type="submit" :disabled="!canUseAction('discorporate') || !discorporatePointIsValid()">Discorporate at coordinates</button>
+            </fieldset>
+          </form>
+          <div class="action-targets" x-show="activeCommand && ['shoot', 'fire_breath', 'poisonous_breath'].includes(activeCommand.type)">
+            <template x-for="target in actionTargetOptions(activeCommand?.type)" :key="`${activeCommand.type}-${target.targetUnitId || target.unitId}-${target.useIndirect ? 'indirect' : 'direct'}`">
+              <button type="button" @click="submitActiveTarget(target)" :disabled="!canAct()" x-text="targetLabelForAction(activeCommand.type, target)"></button>
             </template>
           </div>
         </section>
@@ -127,8 +209,9 @@
           <ol class="history">
             <template x-for="action in game?.actionHistory || []" :key="action.index">
               <li>
-                <button type="button" @click="rewind(action.index)" :disabled="isReadOnlyGame()">rewind</button>
+                <button type="button" @click="rewind(action.index)" :disabled="isReadOnlyGame() || hasPendingChoice()">rewind</button>
                 <span x-text="`${action.index}: ${action.type} ${action.unitId || ''}`"></span>
+                <code x-show="action.result" x-text="actionHistoryDetail(action)"></code>
               </li>
             </template>
           </ol>
@@ -137,10 +220,10 @@
     </section>
 
     <section class="arena-panel">
-      <div class="gameplay-banner" x-show="game && (isReadOnlyGame() || !isSetupPhase())" x-text="gameplayBanner()"></div>
+      <div class="gameplay-banner" x-show="game && (isReadOnlyGame() || !isSetupPhase())" x-text="gameplayBanner()" aria-live="polite"></div>
       <div class="placement-hud" x-show="isSetupPhase()">
         <span x-text="selectedUnitLabel()"></span>
-        <button type="button" @click="confirmPlacement()" :disabled="isReadOnlyGame() || !placementPreview">Confirm</button>
+        <button type="button" @click="confirmPlacement()" :disabled="isReadOnlyGame() || hasPendingChoice() || !placementPreview">Confirm</button>
         <span class="placement-message" x-text="messages[0] || ''"></span>
       </div>
       <div class="arena-toolbar">

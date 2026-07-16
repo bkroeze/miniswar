@@ -15,9 +15,4 @@ Original Phase 1:
 - unit should move or maneuver as selected.  Don't implement "shoot" in this phase.  If a maneuver is selected, allow a click to select the unit for the action (such as wheel) if needed. For api usage, each mini should have a key to identify action targets such as this.
 - this should be client-server with json data coming back from the backend, driving the SVG on the frontend.
 
-Current implemented scope:
-- the app now supports saved army templates and rosters built from the imported unit catalog in `data/units.json`.
-- games may start from one roster per player, or from manual setup units.
-- battlemaps are reusable SQLite-backed assets with map dimensions and rectangular terrain zones, and each started game stores its own copied battlemap definition.
-- the SVG arena supports multi-unit placement, activation, movement, shooting, pivot, about-face, skip, move into combat, combat resolution, morale, pending pushback/withdraw choices, win completion, action history, rewind, URL-addressable game steps, and zoom/pan camera controls.
-- wheel movement, special ability execution beyond shooting-related hooks, sockets, and multiplayer auth are still deferred.
+For the current implemented scope and interfaces, see `PLAN.md`.

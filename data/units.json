@@ -475,6 +475,7 @@
   {
     "Unit Name": "Indrik",
     "Nation": "Dwarf",
+    "Race": "Indrik",
     "Terrain": [
       "Snow-capped Mountains"
     ],
@@ -500,6 +501,7 @@
   {
     "Unit Name": "Eachy",
     "Nation": "Dwarf",
+    "Race": "Eachy",
     "Terrain": [
       "Tarns"
     ],
@@ -525,6 +527,7 @@
   {
     "Unit Name": "Barghest",
     "Nation": "Dwarf",
+    "Race": "Barghest",
     "Terrain": [
       "Moors"
     ],
@@ -1074,6 +1077,7 @@
   {
     "Unit Name": "Ogre",
     "Nation": "Human",
+    "Race": "Ogre",
     "Terrain": [
       "Rough Hills"
     ],
@@ -1102,6 +1106,7 @@
   {
     "Unit Name": "Ogre Linebreaker",
     "Nation": "Human",
+    "Race": "Ogre",
     "Terrain": [
       "Rough Hills"
     ],
@@ -1128,6 +1133,7 @@
   {
     "Unit Name": "Buggane",
     "Nation": "Human",
+    "Race": "Buggane",
     "Terrain": [
       "Sea Caves"
     ],
@@ -1154,6 +1160,7 @@
   {
     "Unit Name": "Giant",
     "Nation": "Human",
+    "Race": "Giant",
     "Terrain": [
       "Rocky Mountains"
     ],
@@ -1167,7 +1174,8 @@
     "Pts": 350,
     "Special": [
       "Monster",
-      "Charge (1) Wild Charge",
+      "Charge (1)",
+      "Wild Charge",
       "Horrific",
       "Courage (1)"
     ],
@@ -1605,6 +1613,7 @@
   {
     "Unit Name": "Lindwurm",
     "Nation": "Elf",
+    "Race": "Lindwurm",
     "Terrain": [
       "Hill Caves"
     ],
@@ -1629,6 +1638,7 @@
   {
     "Unit Name": "Giant Spider",
     "Nation": "Elf",
+    "Race": "Giant Spider",
     "Terrain": [
       "Dark Forest"
     ],
@@ -1651,6 +1661,7 @@
   {
     "Unit Name": "Wulver",
     "Nation": "Elf",
+    "Race": "Wulver",
     "Terrain": [
       "Dark Forest"
     ],
@@ -2471,6 +2482,7 @@
   {
     "Unit Name": "Wolf",
     "Nation": "Orc",
+    "Race": "Wolf",
     "Terrain": [
       "Dark Hills"
     ],
@@ -2491,6 +2503,7 @@
   {
     "Unit Name": "Goblin Wolf Rider",
     "Nation": "Orc",
+    "Race": "Goblin",
     "Terrain": [
       "Dark Hills"
     ],
@@ -2516,6 +2529,7 @@
   {
     "Unit Name": "Goblin Wolf Rider Scout",
     "Nation": "Orc",
+    "Race": "Goblin",
     "Terrain": [
       "Dark Hills"
     ],
@@ -2541,6 +2555,7 @@
   {
     "Unit Name": "Goblin Light Catapult",
     "Nation": "Orc",
+    "Race": "Goblin",
     "Terrain": [
       "Ruined Villages"
     ],
@@ -2595,6 +2610,7 @@
   {
     "Unit Name": "Troll",
     "Nation": "Orc",
+    "Race": "Troll",
     "Terrain": [
       "Rivers"
     ],
@@ -2621,6 +2637,7 @@
   {
     "Unit Name": "Knucker",
     "Nation": "Orc",
+    "Race": "Knucker",
     "Terrain": [
       "Poisonous Swamps"
     ],
@@ -2646,6 +2663,7 @@
   {
     "Unit Name": "Gargoyle",
     "Nation": "Unaligned",
+    "Race": "Gargoyle",
     "Terrain": [
       "Ancient Ruins"
     ],
@@ -2668,6 +2686,7 @@
   {
     "Unit Name": "Bodach",
     "Nation": "Unaligned",
+    "Race": "Bodach",
     "Terrain": [
       "Glade"
     ],

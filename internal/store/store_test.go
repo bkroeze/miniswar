@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -90,5 +91,93 @@ func TestOpenExistingDatabasePreservesUserCreatedRows(t *testing.T) {
 	}
 	if _, err := reopened.GetGame(savedGame.ID); err != nil {
 		t.Fatalf("user game was not preserved: %v", err)
+	}
+}
+func TestOpenMigratesRosterAndRaceColumnsWithoutReplacingExistingRows(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "legacy.sqlite")
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template, err := st.CreateArmyTemplate("Legacy Template", 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	army, err := st.CreateArmy("Legacy Army", 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := st.CatalogUnits("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	template, err = st.AddTemplateUnit(template.ID, catalog[0].ID, "Legacy Template Line", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	army, err = st.AddArmyUnit(army.ID, catalog[0].ID, "Legacy Army Line", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := sql.Open("sqlite", sqliteDSN(dbPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`alter table army_template_units drop column attached_to_unit_id`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`alter table army_units drop column attached_to_unit_id`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`alter table catalog_units drop column race`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`
+insert into catalog_units(
+  id, unit_name, nation, a, m, f, s, d, cd, h, pts, base, base_width_mm, base_depth_mm,
+  special_json, equipment_json, source_hash, created_at, updated_at
+) values (
+  'legacy-unit', 'Legacy Beast', 'Legacy Nation', 1, 2, 3, 4, 5, 6, 7, 8, '25 x 25', 25, 25,
+  '[]', '[]', 'legacy-hash', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'
+)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	for _, check := range []struct {
+		table  string
+		column string
+	}{
+		{"catalog_units", "race"},
+		{"army_template_units", "attached_to_unit_id"},
+		{"army_units", "attached_to_unit_id"},
+	} {
+		hasColumn, err := reopened.tableHasColumn(check.table, check.column)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !hasColumn {
+			t.Fatalf("%s missing migrated %s column", check.table, check.column)
+		}
+	}
+	if got, err := reopened.GetArmyTemplate(template.ID); err != nil || got.Name != template.Name || len(got.Units) != 1 {
+		t.Fatalf("legacy template after migration = %#v, %v", got, err)
+	}
+	if got, err := reopened.GetArmy(army.ID); err != nil || got.Name != army.Name || len(got.Units) != 1 {
+		t.Fatalf("legacy army after migration = %#v, %v", got, err)
+	}
+	if got, err := reopened.GetCatalogUnit("legacy-unit"); err != nil || got.Nation != "Legacy Nation" || got.Race != "Legacy Nation" {
+		t.Fatalf("legacy catalog unit after race migration = %#v, %v", got, err)
 	}
 }

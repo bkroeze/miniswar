@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -19,7 +20,8 @@ import (
 )
 
 type Store struct {
-	db *sql.DB
+	db         *sql.DB
+	mutationMu sync.Mutex
 }
 
 var memoryStoreID uint64
@@ -117,6 +119,7 @@ create table if not exists catalog_units (
   id text primary key,
   unit_name text not null,
   nation text not null,
+  race text not null,
   a integer not null,
   m integer not null,
   f integer not null,
@@ -152,6 +155,7 @@ create table if not exists army_template_units (
   catalog_unit_id text not null references catalog_units(id),
   default_moniker text not null,
   mini_count integer not null,
+  attached_to_unit_id text,
   sort_order integer not null,
   created_at text not null,
   updated_at text not null
@@ -172,11 +176,57 @@ create table if not exists army_units (
   mini_count integer not null,
   max_health integer not null,
   current_health integer not null,
+  attached_to_unit_id text,
   sort_order integer not null,
   created_at text not null,
   updated_at text not null
 );`)
-	return err
+	if err != nil {
+		return err
+	}
+	for _, migration := range []struct {
+		table  string
+		column string
+		sql    string
+	}{
+		{"catalog_units", "race", `alter table catalog_units add column race text not null default ''`},
+		{"army_template_units", "attached_to_unit_id", `alter table army_template_units add column attached_to_unit_id text`},
+		{"army_units", "attached_to_unit_id", `alter table army_units add column attached_to_unit_id text`},
+	} {
+		hasColumn, err := s.tableHasColumn(migration.table, migration.column)
+		if err != nil {
+			return err
+		}
+		if !hasColumn {
+			if _, err := s.db.Exec(migration.sql); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := s.db.Exec(`update catalog_units set race = nation where race = ''`); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *Store) tableHasColumn(table, column string) (bool, error) {
+	rows, err := s.db.Query(`pragma table_info(` + table + `)`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue any
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func (s *Store) SaveGame(g *game.Game) error {

@@ -31,6 +31,7 @@ function createMiniswarApp() {
     },
     move: { direction: "forward", distanceMm: 100 },
     pivot: { facingDeg: 0 },
+    discorporate: { x: 0, y: 0 },
 
     isSetupPhase() {
       return this.game?.phase === "setup";
@@ -176,17 +177,20 @@ function createMiniswarApp() {
       this.editorBattlemap = this.cloneBattlemap(battlemap);
       this.editorBattlemap.terrains ||= [];
       this.selectedTerrainId = this.editorBattlemap.terrains[0]?.id || "";
+      void this.renderEditorTerrainSoon();
     },
 
     newBattlemap() {
       this.editorBattlemap = {
         id: "",
         name: "New Battlemap",
+        isBuiltin: false,
         widthMm: 760,
         heightMm: 520,
         terrains: [],
       };
       this.selectedTerrainId = "";
+      void this.renderEditorTerrainSoon();
     },
 
     editorViewBox() {
@@ -194,8 +198,66 @@ function createMiniswarApp() {
       return `0 0 ${battlemap.widthMm || 760} ${battlemap.heightMm || 520}`;
     },
 
+    async renderEditorTerrainSoon() {
+      await this.$nextTick();
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      this.renderEditorTerrain();
+    },
+
+    renderEditorTerrain() {
+      const root = this.$refs.editorTerrain;
+      if (!root) return;
+      root.replaceChildren();
+      for (const terrain of this.editorBattlemap?.terrains || []) {
+        if (terrain.shape !== "rect") continue;
+        const group = this.svgElement("g", {
+          class: "terrain-editor-item",
+          role: "button",
+          tabindex: "0",
+          "aria-label": `Edit ${terrain.label || terrain.type} terrain`,
+        });
+        const select = () => {
+          this.selectedTerrainId = terrain.id;
+          this.renderEditorTerrain();
+        };
+        group.addEventListener("click", select);
+        group.addEventListener("keydown", (event) => {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          select();
+        });
+        group.appendChild(this.svgElement("title")).textContent = `${terrain.label || terrain.type}: ${terrain.type} terrain`;
+        group.appendChild(this.svgElement("rect", {
+          x: terrain.x,
+          y: terrain.y,
+          width: terrain.width,
+          height: terrain.height,
+          class: `terrain ${terrain.type}${this.selectedTerrainId === terrain.id ? " selected" : ""}`,
+        }));
+        const label = this.svgElement("text", {
+          x: terrain.x + terrain.width / 2,
+          y: terrain.y + terrain.height / 2 + 4,
+          "text-anchor": "middle",
+          class: `terrain-label ${terrain.type}`,
+        });
+        label.textContent = terrain.label;
+        group.appendChild(label);
+        root.appendChild(group);
+      }
+    },
+
     selectedTerrain() {
       return this.editorBattlemap?.terrains?.find((terrain) => terrain.id === this.selectedTerrainId) || null;
+    },
+
+    updateEditorTerrainTypeLabel() {
+      const terrain = this.selectedTerrain();
+      if (!terrain) return;
+      const genericLabels = new Set(["path", "rough", "water", "impassable", "passable obstacle", "passable_obstacle"]);
+      if (genericLabels.has(String(terrain.label || "").trim().toLocaleLowerCase())) {
+        terrain.label = terrain.type.replaceAll("_", " ");
+      }
+      this.renderEditorTerrain();
     },
 
     addEditorTerrain() {
@@ -214,12 +276,14 @@ function createMiniswarApp() {
       };
       this.editorBattlemap.terrains.push(terrain);
       this.selectedTerrainId = terrain.id;
+      this.renderEditorTerrain();
     },
 
     deleteEditorTerrain() {
       if (!this.editorBattlemap || !this.selectedTerrainId) return;
       this.editorBattlemap.terrains = (this.editorBattlemap.terrains || []).filter((terrain) => terrain.id !== this.selectedTerrainId);
       this.selectedTerrainId = this.editorBattlemap.terrains[0]?.id || "";
+      this.renderEditorTerrain();
     },
 
     async saveEditorBattlemap() {
@@ -331,7 +395,7 @@ function createMiniswarApp() {
     async activate() {
       if (this.rejectReadOnlyAction()) return;
       const unit = this.selectedActivatableUnit();
-      if (!unit) return;
+      if (!unit || !this.canActivate()) return;
       this.clearActiveCommand();
       const response = await this.api(`/api/games/${this.game.id}/activate`, {
         method: "POST",
@@ -346,7 +410,7 @@ function createMiniswarApp() {
     async confirmPlacement() {
       if (this.rejectReadOnlyAction()) return;
       const unit = this.currentPlacementUnit();
-      if (!unit || !this.placementPreview) return;
+      if (!unit || !this.placementPreview || this.hasPendingChoice()) return;
       const response = await this.api(`/api/games/${this.game.id}/placements`, {
         method: "POST",
         body: JSON.stringify({
@@ -367,13 +431,14 @@ function createMiniswarApp() {
       }
     },
 
-    async takeAction(type) {
+    async takeAction(type, options = {}) {
       if (this.rejectReadOnlyAction()) return;
       const unit = this.currentActivationUnit();
-      if (!unit) return;
+      if (!unit || !this.canAct()) return;
       const payload = { playerId: unit.playerId, unitId: unit.id, type };
       if (type === "move") Object.assign(payload, this.move);
       if (type === "pivot") Object.assign(payload, { ...this.pivot, anchorKey: this.pivotAxisKey() });
+      Object.assign(payload, options);
       this.clearActiveCommand();
       const response = await this.api(`/api/games/${this.game.id}/actions`, {
         method: "POST",
@@ -385,19 +450,81 @@ function createMiniswarApp() {
       this.messages = [...(response.messages || []), ...(response.errors || [])];
     },
 
-    async shootTarget(targetUnitId) {
+    async shootTarget(targetOrUnitId) {
       if (this.rejectReadOnlyAction()) return;
       const unit = this.currentActivationUnit();
-      if (!unit || !targetUnitId) return;
+      if (!unit || !targetOrUnitId || !this.canAct()) return;
+      const target = typeof targetOrUnitId === "string" ? { unitId: targetOrUnitId } : targetOrUnitId;
+      const payload = {
+        playerId: unit.playerId,
+        unitId: unit.id,
+        type: "shoot",
+        targetUnitId: target.targetUnitId || target.unitId,
+      };
+      if (Object.hasOwn(target, "useIndirect")) payload.useIndirect = Boolean(target.useIndirect);
+      else if (Object.hasOwn(target, "indirect")) payload.useIndirect = Boolean(target.indirect);
       this.clearActiveCommand();
       const response = await this.api(`/api/games/${this.game.id}/actions`, {
         method: "POST",
-        body: JSON.stringify({ playerId: unit.playerId, unitId: unit.id, type: "shoot", targetUnitId }),
+        body: JSON.stringify(payload),
       });
       if (response.ok) {
         await this.setGameFromResponse(response, { resetPivotAxis: true });
       }
       this.messages = [...(response.messages || []), ...(response.errors || [])];
+    },
+
+    async resolveChoice(option) {
+      if (this.rejectReadOnlyAction()) return;
+      const pending = this.pendingChoice();
+      if (!pending || !option?.id) return;
+      const unit = this.game?.units?.find((candidate) => candidate.id === (pending.unitId || pending.unit));
+      const payload = {
+        playerId: pending.playerId || pending.player || unit?.playerId || this.game.activePlayer,
+        unitId: pending.unitId || pending.unit || unit?.id || this.currentActivationUnit()?.id,
+        type: "resolve_choice",
+        choice: option.id,
+      };
+      for (const key of ["targetUnitId", "targetMiniKey", "dieIndex", "value", "shieldingLevel"]) {
+        if (Object.hasOwn(option, key)) payload[key] = option[key];
+      }
+      const response = await this.api(`/api/games/${this.game.id}/actions`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      if (response.ok) {
+        await this.setGameFromResponse(response, { resetPivotAxis: true });
+      }
+      this.messages = [...(response.messages || []), ...(response.errors || [])];
+    },
+
+    async submitTargetedCommand(target) {
+      const type = this.activeCommand?.type;
+      if (!["fire_breath", "poisonous_breath"].includes(type) || !target) return;
+      const options = { targetUnitId: target.targetUnitId || target.unitId };
+      if (type === "fire_breath") {
+        if (Object.hasOwn(target, "useIndirect")) options.useIndirect = Boolean(target.useIndirect);
+        else if (Object.hasOwn(target, "indirect")) options.useIndirect = Boolean(target.indirect);
+        else if (target.los?.indirect) options.useIndirect = true;
+      }
+      await this.takeAction(type, options);
+    },
+
+    async submitActiveTarget(target) {
+      if (this.activeCommand?.type === "shoot") {
+        await this.shootTarget(target);
+        return;
+      }
+      await this.submitTargetedCommand(target);
+    },
+
+    async submitDiscorporateAtPoint(point) {
+      if (this.activeCommand?.type !== "discorporate" || !this.canUseAction("discorporate") || !this.discorporatePointIsValid(point)) return;
+      await this.takeAction("discorporate", {
+        x: Math.round(point.x),
+        y: Math.round(point.y),
+        facingDeg: Number(this.pivot.facingDeg) || 0,
+      });
     },
 
     async resolveCombatChoice(combatChoice, distanceMm = 0) {
@@ -425,6 +552,10 @@ function createMiniswarApp() {
 
     async rewind(actionIndex) {
       if (this.rejectReadOnlyAction()) return;
+      if (this.hasPendingChoice()) {
+        this.messages = ["Resolve the pending choice before rewinding."];
+        return;
+      }
       const response = await this.api(`/api/games/${this.game.id}/rewind`, {
         method: "POST",
         body: JSON.stringify({ actionIndex }),
@@ -525,32 +656,117 @@ function createMiniswarApp() {
       if (!unit) return "-";
       const minis = unit.minis || [];
       if (minis.length) {
+        const remainingHealth = minis.reduce((total, mini) => total + (mini.removed ? 0 : Math.max(0, mini.healthRemaining ?? this.miniMaxHealth(mini, unit))), 0);
+        const maxHealth = minis.reduce((total, mini) => total + this.miniMaxHealth(mini, unit), 0);
         const active = minis.filter((mini) => !mini.removed).length;
-        const perMiniMax = unit.maxHealth || unit.stats?.h || unit.currentHealth || 1;
-        const remainingHealth = minis.reduce((total, mini) => total + (mini.removed ? 0 : Math.max(0, mini.healthRemaining ?? perMiniMax)), 0);
-        const maxHealth = minis.length * perMiniMax;
-        if (perMiniMax > 1 || remainingHealth !== active) return `${remainingHealth}/${maxHealth} HP (${active}/${minis.length} minis)`;
-        return `${active}/${minis.length} minis`;
+        return `${remainingHealth}/${maxHealth} HP (${active}/${minis.length} figures)`;
       }
       if (unit.currentHealth || unit.maxHealth) return `${unit.currentHealth || 0}/${unit.maxHealth || unit.currentHealth || 0}`;
       return "-";
     },
 
+    miniMaxHealth(mini, unit) {
+      return mini?.maxHealth || mini?.stats?.h || unit?.maxHealth || unit?.stats?.h || 1;
+    },
+
+    specialAbilityNames(source) {
+      const abilities = source?.special || source?.specialAbilities || source?.catalogUnit?.special || [];
+      return abilities
+        .map((ability) => (typeof ability === "string" ? ability : ability?.name || ability?.ability || ""))
+        .map((ability) => ability.trim())
+        .filter(Boolean);
+    },
+
+    normalizedAbilityName(name) {
+      return String(name || "").trim().replace(/\s+/g, " ").toLocaleLowerCase();
+    },
+
+    miniRoleInfo(unit, mini) {
+      const ownAbilities = this.specialAbilityNames(mini);
+      const abilities = ownAbilities.length ? ownAbilities : (unit?.minis?.length === 1 ? this.specialAbilityNames(unit) : []);
+      const normalized = abilities.map((ability) => this.normalizedAbilityName(ability));
+      const champion = normalized.includes("champion");
+      const commander = normalized.some((ability) => /^command(?:\s*\(\s*\d+\s*\))?$/.test(ability));
+      const temporaryOfficer = Boolean(mini?.isTemporaryOfficer || mini?.temporaryOfficer);
+      const officer = Boolean(mini?.isOfficer);
+      const labels = [];
+      if (champion) labels.push("champion");
+      if (commander) labels.push("commander");
+      if (temporaryOfficer) labels.push("temporary officer");
+      else if (officer) labels.push("current officer");
+      return { champion, commander, temporaryOfficer, officer, labels };
+    },
+
+    unitTags(unit) {
+      const tags = (unit?.tags || [])
+        .map((tag) => (typeof tag === "string" ? tag : tag?.label || tag?.name || tag?.id || ""))
+        .map((tag) => tag.trim().toLocaleLowerCase())
+        .filter(Boolean);
+      if (unit?.poisoned) tags.push("poisoned");
+      if (unit?.disordered) tags.push("disordered");
+      if (this.unitHasOfficerPenalty(unit)) tags.push("dead-officer penalty");
+      return [...new Set(tags)];
+    },
+
+    unitHasOfficerPenalty(unit) {
+      return Number(unit?.officerDeaths || 0) > 0;
+    },
+
     unitDetailStatus(unit) {
       if (!unit) return "-";
-      const parts = [];
+      const parts = [...this.unitTags(unit)];
       if (unit.broken) parts.push("broken");
-      if (unit.disordered) parts.push("disordered");
       if (this.isEngagedUnit(unit.id)) parts.push("engaged");
       if (this.game?.currentActivation?.unitId === unit.id) parts.push("active");
       if (!unit.placed) parts.push("unplaced");
-      return parts.join(", ") || "ready";
+      return [...new Set(parts)].join(", ") || "ready";
     },
 
     unitDetailMeta(unit) {
       if (!unit) return "";
       const base = unit.base ? `${unit.base.widthMm}x${unit.base.depthMm}mm` : "unknown base";
       return `${unit.id} · ${base} · activation ${unit.activationNumber}`;
+    },
+
+    unitOfficerLabel(unit) {
+      const officer = (unit?.minis || []).find((mini) => mini.isOfficer && !mini.removed);
+      if (!officer) return this.unitHasOfficerPenalty(unit) ? "No current officer · die penalty active" : "No current officer";
+      const role = this.miniRoleInfo(unit, officer);
+      return `${officer.name || officer.key}${role.temporaryOfficer ? " · temporary" : ""}${this.unitHasOfficerPenalty(unit) ? " · die penalty active" : ""}`;
+    },
+
+    unitSpecialLabel(unit) {
+      const abilities = new Set(this.specialAbilityNames(unit));
+      for (const mini of unit?.minis || []) {
+        for (const ability of this.specialAbilityNames(mini)) abilities.add(ability);
+      }
+      return [...abilities].join(", ") || "None";
+    },
+
+    unitMiniProfiles(unit) {
+      return (unit?.minis || [])
+        .filter((mini) => {
+          const role = this.miniRoleInfo(unit, mini);
+          return role.champion || role.commander || role.officer || role.temporaryOfficer;
+        })
+        .map((mini) => ({
+          key: mini.key,
+          name: mini.name || mini.catalogName || mini.key,
+          summary: this.miniProfileSummary(unit, mini),
+        }));
+    },
+
+    miniProfileSummary(unit, mini) {
+      const role = this.miniRoleInfo(unit, mini);
+      const health = mini.removed ? "removed" : `${mini.healthRemaining ?? this.miniMaxHealth(mini, unit)}/${this.miniMaxHealth(mini, unit)} HP`;
+      const abilities = this.specialAbilityNames(mini);
+      return `${role.labels.join(", ") || "figure"} · ${health}${abilities.length ? ` · ${abilities.join(", ")}` : ""}`;
+    },
+
+    miniAccessibleLabel(unit, mini) {
+      const role = this.miniRoleInfo(unit, mini);
+      const status = role.labels.length ? role.labels.join(", ") : `figure ${mini.index}`;
+      return `${mini.name || mini.key}, ${status}, ${mini.healthRemaining ?? this.miniMaxHealth(mini, unit)} health`;
     },
 
     movementLimitForUnit(unit) {
@@ -565,20 +781,115 @@ function createMiniswarApp() {
       return this.game?.pendingCombatChoice || null;
     },
 
+    pendingChoice() {
+      return this.game?.pendingChoice || null;
+    },
+
+    hasPendingChoice() {
+      return Boolean(this.pendingChoice() || this.pendingCombatChoice());
+    },
+
     clearActiveCommand() {
       this.activeCommand = null;
+    },
+
+    resetDiscorporatePoint() {
+      const unit = this.currentActivationUnit();
+      const point = unit?.placed ? this.unitWorldCenter(unit) : { x: this.battlemapWidth() / 2, y: this.battlemapHeight() / 2 };
+      this.discorporate.x = Math.max(0, Math.min(this.battlemapWidth(), Math.round(point.x)));
+      this.discorporate.y = Math.max(0, Math.min(this.battlemapHeight(), Math.round(point.y)));
+    },
+
+    discorporatePointIsValid(point = this.discorporate) {
+      return Boolean(
+        Number.isFinite(point?.x) &&
+          Number.isFinite(point?.y) &&
+          point.x >= 0 &&
+          point.x <= this.battlemapWidth() &&
+          point.y >= 0 &&
+          point.y <= this.battlemapHeight(),
+      );
     },
 
     legalAction(type) {
       return (this.legalActionDetails || []).find((action) => action.type === type) || null;
     },
 
+    hasLegalAction(type) {
+      return Boolean((this.legalActions || []).includes(type) || this.legalAction(type));
+    },
+
+    actionTargets(type) {
+      const action = this.legalAction(type);
+      if (type === "shoot") return action?.targets || action?.actionTargets || [];
+      return action?.actionTargets || action?.targets || [];
+    },
+
+    actionTargetOptions(type) {
+      const targets = this.actionTargets(type);
+      if (!["shoot", "fire_breath"].includes(type)) return targets;
+      return targets.flatMap((target) => {
+        const indirect = { ...target, useIndirect: true };
+        if (target.los?.indirect) return [indirect];
+        const direct = { ...target, useIndirect: false };
+        return target.canUseIndirect ? [direct, indirect] : [direct];
+      });
+    },
+
+    canUseAction(type) {
+      return Boolean(this.canAct() && this.hasLegalAction(type));
+    },
+
     canShoot() {
-      return Boolean(this.canAct() && this.legalAction("shoot")?.targets?.length);
+      return Boolean(this.canUseAction("shoot") && this.actionTargets("shoot").length);
     },
 
     shootTargets() {
-      return this.legalAction("shoot")?.targets || [];
+      return this.actionTargetOptions("shoot");
+    },
+
+    actionLabel(type) {
+      const known = {
+        about_face: "About Face",
+        discorporate: "Discorporate",
+        fire_breath: "Fire Breath",
+        poisonous_breath: "Poisonous Breath",
+        resolve_choice: "Resolve Choice",
+      }[type];
+      if (known) return known;
+      return String(type || "")
+        .split("_")
+        .filter(Boolean)
+        .map((word) => word[0].toLocaleUpperCase() + word.slice(1))
+        .join(" ");
+    },
+
+    legalActionSummaries() {
+      return (this.legalActionDetails || []).map((action) => {
+        const targets = this.actionTargetOptions(action.type).map((target) => this.targetLabelForAction(action.type, target));
+        const constraints = [];
+        if (action.requiresPosition) constraints.push("choose a destination on the arena");
+        if (action.maxDistanceMm) constraints.push(`maximum ${Math.round(action.maxDistanceMm)}mm`);
+        if (action.minEnemyDistanceMm) constraints.push(`stay ${Math.round(action.minEnemyDistanceMm)}mm from enemies`);
+        return { type: action.type, label: this.actionLabel(action.type), targets, constraints: constraints.join(" · ") };
+      });
+    },
+
+    targetLabelForAction(type, target) {
+      const unit = this.game?.units?.find((candidate) => candidate.id === (target.targetUnitId || target.unitId));
+      const mode = ["shoot", "fire_breath"].includes(type) ? ` · ${target.useIndirect ? "indirect" : "direct"}` : "";
+      const range = Number.isFinite(target.rangeMm) ? ` · ${Math.round(target.rangeMm)}mm` : "";
+      const spotter = target.useIndirect && target.spotterUnitIds?.length ? ` · spotted by ${target.spotterUnitIds.join(", ")}` : "";
+      return `${unit?.name || target.targetUnitId || target.unitId}${range}${mode}${spotter}`;
+    },
+
+    pendingChoiceOptionMeta(option) {
+      const parts = [];
+      if (option.targetUnitId) parts.push(`unit ${option.targetUnitId}`);
+      if (option.targetMiniKey) parts.push(`figure ${option.targetMiniKey}`);
+      if (option.dieIndex !== undefined) parts.push(`die ${option.dieIndex}`);
+      if (option.value !== undefined) parts.push(`value ${option.value}`);
+      return parts.join(" · ");
     },
 
     combatChoiceLabel(choice) {
@@ -594,11 +905,11 @@ function createMiniswarApp() {
     },
 
     canActivate() {
-      return this.game && !this.isReadOnlyGame() && !this.pendingCombatChoice() && !this.game.currentActivation && Boolean(this.selectedActivatableUnit());
+      return Boolean(this.game && !this.isReadOnlyGame() && !this.hasPendingChoice() && !this.game.currentActivation && this.selectedActivatableUnit());
     },
 
     canAct() {
-      return Boolean(this.game?.currentActivation && !this.isReadOnlyGame() && !this.pendingCombatChoice());
+      return Boolean(this.game?.currentActivation && !this.isReadOnlyGame() && !this.hasPendingChoice());
     },
 
     isCommandActive(type, direction = "") {
@@ -611,6 +922,12 @@ function createMiniswarApp() {
         this.renderArena();
         return;
       }
+      if (!this.canAct()) {
+        this.clearActiveCommand();
+        this.renderArena();
+        return;
+      }
+      if (type === "discorporate") this.resetDiscorporatePoint();
       this.activeCommand = { type, ...options };
       this.renderArena();
     },
@@ -688,6 +1005,16 @@ function createMiniswarApp() {
       return `Pivot axis: officer ${officer || ""}`;
     },
 
+    actionHistoryDetail(action) {
+      if (!action?.result) return "";
+      return JSON.stringify(action.result);
+    },
+
+    stagedResolutionLabel() {
+      if (!this.game?.stagedResolution) return "";
+      return `Staged resolution: ${JSON.stringify(this.game.stagedResolution)}`;
+    },
+
     statusLine() {
       if (this.showLanding()) return "Choose how to begin";
       if (!this.game) return "Loading";
@@ -698,6 +1025,10 @@ function createMiniswarApp() {
       if (this.isSetupPhase()) {
         const unit = this.currentPlacementUnit();
         return unit ? `Setup: player ${unit.playerId} placing ${unit.name}` : "Setup";
+      }
+      const pending = this.pendingChoice();
+      if (pending) {
+        return pending.prompt || `${this.actionLabel(pending.kind)} choice for player ${pending.playerId}`;
       }
       const choice = this.pendingCombatChoice();
       if (choice) {
@@ -715,6 +1046,10 @@ function createMiniswarApp() {
       if (this.isReadOnlyGame()) return `Read-only Historical Step ${this.gameStep()}`;
       if (this.game.phase === "complete") {
         return this.game.winnerPlayerId ? `Game Complete - Player ${this.game.winnerPlayerId} Wins` : "Game Complete - Draw";
+      }
+      const pending = this.pendingChoice();
+      if (pending) {
+        return `Player ${pending.playerId} - ${pending.prompt || this.actionLabel(pending.kind)}`;
       }
       const choice = this.pendingCombatChoice();
       if (choice) {
@@ -740,9 +1075,11 @@ function createMiniswarApp() {
     },
 
     async setGameFromResponse(response, options = {}) {
-      this.legalActions = response.legalActions || [];
-      this.legalActionDetails = response.legalActionDetails || [];
+      this.legalActions.splice(0, this.legalActions.length, ...(response.legalActions || []));
+      this.legalActionDetails.splice(0, this.legalActionDetails.length, ...(response.legalActionDetails || []));
       await this.setGame(response.game, options);
+      await this.$nextTick();
+      this.renderOverlays();
     },
 
     async setGame(game, options = {}) {
@@ -775,7 +1112,7 @@ function createMiniswarApp() {
       if (options.resetSelection || options.resetPivotAxis || !this.currentActivationUnit()) {
         this.selectedMini = "";
       }
-      if (options.resetSelection || !this.currentActivationUnit() || this.pendingCombatChoice()) {
+      if (options.resetSelection || !this.currentActivationUnit() || this.hasPendingChoice()) {
         this.clearActiveCommand();
       }
       await this.renderArenaSoon();
@@ -881,6 +1218,7 @@ function createMiniswarApp() {
         if (!clickedUnit) this.rejectReadOnlyAction();
         return;
       }
+      if (this.hasPendingChoice()) return;
       if (!this.isSetupPhase()) {
         if (clickedUnit) return;
         await this.handleActionMapClick(event);
@@ -909,6 +1247,10 @@ function createMiniswarApp() {
       }
       if (this.activeCommand.type === "pivot") {
         await this.submitPivotAtPoint(point);
+        return;
+      }
+      if (this.activeCommand.type === "discorporate") {
+        await this.submitDiscorporateAtPoint(point);
       }
     },
 
@@ -1044,7 +1386,7 @@ function createMiniswarApp() {
       if (!root) return;
       root.replaceChildren();
       const ns = "http://www.w3.org/2000/svg";
-      const pendingChoice = this.pendingCombatChoice();
+      const combatChoice = this.pendingCombatChoice();
       const engagedUnits = new Set();
       for (const engagement of this.game?.engagements || []) {
         if (!engagement.active) continue;
@@ -1064,18 +1406,23 @@ function createMiniswarApp() {
         const isSelectedForActivation = !this.game?.currentActivation && isSelectedUnit && unit.playerId === this.game.activePlayer && !this.unitActivatedThisRound(unit.id);
         const pivotAxis = isActiveUnit ? this.pivotAxisKey() : "";
         const isEngaged = engagedUnits.has(unit.id);
-        const isWinner = pendingChoice?.winningUnitId === unit.id;
-        const isLoser = pendingChoice?.losingUnitId === unit.id;
+        const isWinner = combatChoice?.winningUnitId === unit.id;
+        const isLoser = combatChoice?.losingUnitId === unit.id;
+        const tags = this.unitTags(unit);
         const unitClasses = ["unit"];
         if (unit.preview) unitClasses.push("placement-preview");
         if (isEngaged) unitClasses.push("engaged");
-        if (unit.disordered) unitClasses.push("disordered");
+        if (tags.includes("disordered")) unitClasses.push("disordered");
+        if (tags.includes("poisoned")) unitClasses.push("poisoned");
+        if (this.unitHasOfficerPenalty(unit)) unitClasses.push("officer-penalty");
         if (isWinner) unitClasses.push("pending-winner");
         if (isLoser) unitClasses.push("pending-loser");
         const group = document.createElementNS(ns, "g");
         group.setAttribute("transform", `translate(${unit.x} ${unit.y}) rotate(${unit.facingDeg})`);
         group.setAttribute("data-unit", unit.id);
         group.setAttribute("class", unitClasses.join(" "));
+        group.setAttribute("role", "group");
+        group.setAttribute("aria-label", `${unit.name}, player ${unit.playerId}, ${this.unitDetailStatus(unit)}`);
         if (unit.preview) {
           group.setAttribute("pointer-events", "none");
         }
@@ -1086,21 +1433,39 @@ function createMiniswarApp() {
 
         for (const mini of unit.minis) {
           if (mini.removed) continue;
+          const role = this.miniRoleInfo(unit, mini);
           const miniGroup = document.createElementNS(ns, "g");
           miniGroup.setAttribute("transform", `translate(${mini.relX} ${mini.relY})`);
-          miniGroup.addEventListener("click", (event) => {
+          miniGroup.setAttribute("role", "button");
+          miniGroup.setAttribute("tabindex", "0");
+          miniGroup.setAttribute("aria-label", this.miniAccessibleLabel(unit, mini));
+          const select = (event) => {
             if (unit.preview) return;
             event.stopPropagation();
             void this.selectMini(unit, mini);
+          };
+          miniGroup.addEventListener("click", select);
+          miniGroup.addEventListener("keydown", (event) => {
+            if (event.key !== "Enter" && event.key !== " ") return;
+            event.preventDefault();
+            select(event);
           });
+          const title = document.createElementNS(ns, "title");
+          title.textContent = this.miniAccessibleLabel(unit, mini);
+          miniGroup.appendChild(title);
 
+          const classes = ["mini", `p${unit.playerId}`];
+          if (isActiveUnit || isSelectedForActivation) classes.push("active");
+          if (isSelectedUnit) classes.push("selected-unit");
+          if (isActiveUnit && mini.key === pivotAxis) classes.push("pivot-axis");
+          if (role.champion) classes.push("champion");
+          if (role.commander) classes.push("commander");
+          if (role.officer) classes.push("current-officer");
+          if (role.temporaryOfficer) classes.push("temporary-officer");
           const rect = document.createElementNS(ns, "rect");
           rect.setAttribute("width", mini.widthMm);
           rect.setAttribute("height", mini.depthMm);
-          rect.setAttribute(
-            "class",
-            `mini p${unit.playerId}${isActiveUnit || isSelectedForActivation ? " active" : ""}${isSelectedUnit ? " selected-unit" : ""}${isActiveUnit && mini.key === pivotAxis ? " pivot-axis" : ""}`,
-          );
+          rect.setAttribute("class", classes.join(" "));
           miniGroup.appendChild(rect);
 
           const text = document.createElementNS(ns, "text");
@@ -1108,7 +1473,7 @@ function createMiniswarApp() {
           text.setAttribute("y", mini.depthMm / 2 + 4);
           text.setAttribute("text-anchor", "middle");
           text.setAttribute("class", "mini-text");
-          text.textContent = mini.isOfficer ? "O" : mini.index;
+          text.textContent = role.champion ? "CH" : role.commander ? "CO" : role.temporaryOfficer ? "TO" : role.officer ? "O" : mini.index;
           miniGroup.appendChild(text);
           group.appendChild(miniGroup);
         }
@@ -1119,6 +1484,7 @@ function createMiniswarApp() {
           badge.setAttribute("x", bounds.minX);
           badge.setAttribute("y", bounds.minY - 6);
           badge.setAttribute("class", "unit-status-text");
+          badge.setAttribute("transform", `rotate(${-unit.facingDeg} ${bounds.minX} ${bounds.minY - 6})`);
           badge.textContent = status;
           group.appendChild(badge);
         }
@@ -1128,10 +1494,11 @@ function createMiniswarApp() {
     },
 
     renderOverlays() {
-      const root = this.$refs.overlays;
+      const root = document.querySelector('[x-ref="overlays"]');
       if (!root) return;
       root.replaceChildren();
       if (!this.game || this.isReadOnlyGame() || this.isSetupPhase()) return;
+      if (this.pendingChoice()) return;
       if (this.pendingCombatChoice()) {
         this.renderCombatChoiceOverlay(root);
         return;
@@ -1146,15 +1513,19 @@ function createMiniswarApp() {
       }
       const unit = this.currentActivationUnit();
       if (!unit?.placed || !this.canAct()) return;
-      const hasShoot = this.canShoot();
-      const positions = this.controlRowPositions(unit, hasShoot ? 4 : 3);
-      this.appendArenaControl(root, positions[0].x, positions[0].y, ">", unit.playerId, () => this.setActiveCommand("move"), "Move", this.isCommandActive("move"));
-      this.appendArenaControl(root, positions[1].x, positions[1].y, "*", unit.playerId, () => this.setActiveCommand("pivot"), "Pivot", this.isCommandActive("pivot"));
-      if (hasShoot) {
-        this.appendArenaControl(root, positions[2].x, positions[2].y, "x", unit.playerId, () => this.setActiveCommand("shoot"), "Shoot", this.isCommandActive("shoot"));
-      }
-      const skipPosition = positions[hasShoot ? 3 : 2];
-      this.appendArenaControl(root, skipPosition.x, skipPosition.y, "~", unit.playerId, () => void this.skipActiveUnit(), "Skip");
+      const controls = [];
+      if (this.hasLegalAction("move")) controls.push({ label: ">", title: "Move", type: "move" });
+      if (this.hasLegalAction("pivot") || this.hasLegalAction("about_face")) controls.push({ label: "*", title: "Pivot or about face", type: "pivot" });
+      if (this.canShoot()) controls.push({ label: "x", title: "Shoot", type: "shoot" });
+      if (this.hasLegalAction("discorporate")) controls.push({ label: "D", title: "Discorporate: choose destination", type: "discorporate" });
+      if (this.actionTargets("fire_breath").length) controls.push({ label: "F", title: "Fire Breath", type: "fire_breath" });
+      if (this.actionTargets("poisonous_breath").length) controls.push({ label: "P", title: "Poisonous Breath", type: "poisonous_breath" });
+      if (this.hasLegalAction("skip")) controls.push({ label: "~", title: "Skip", type: "skip" });
+      const positions = this.controlRowPositions(unit, controls.length);
+      controls.forEach((control, index) => {
+        const onClick = control.type === "skip" ? () => void this.skipActiveUnit() : () => this.setActiveCommand(control.type);
+        this.appendArenaControl(root, positions[index].x, positions[index].y, control.label, unit.playerId, onClick, control.title, this.isCommandActive(control.type));
+      });
       if (this.activeCommand?.type === "move") {
         this.appendMoveArrow(root, unit, "forward");
         this.appendMoveArrow(root, unit, "backward");
@@ -1163,7 +1534,10 @@ function createMiniswarApp() {
         this.appendPivotStar(root, unit);
       }
       if (this.activeCommand?.type === "shoot") {
-        this.appendShootTargets(root);
+        this.appendActionTargets(root, "shoot", (target) => void this.shootTarget(target));
+      }
+      if (["fire_breath", "poisonous_breath"].includes(this.activeCommand?.type)) {
+        this.appendActionTargets(root, this.activeCommand.type, (target) => void this.submitTargetedCommand(target));
       }
     },
 
@@ -1183,10 +1557,23 @@ function createMiniswarApp() {
 
     appendArenaControl(root, x, y, label, playerId, onClick, title, active = false) {
       const size = this.controlSize();
-      const group = this.svgElement("g", { class: `arena-control p${playerId}${active ? " active" : ""}`, "data-arena-control": label, transform: `translate(${x} ${y})` });
-      group.addEventListener("click", (event) => {
+      const group = this.svgElement("g", {
+        class: `arena-control p${playerId}${active ? " active" : ""}`,
+        "data-arena-control": label,
+        transform: `translate(${x} ${y})`,
+        role: "button",
+        tabindex: "0",
+        "aria-label": title,
+      });
+      const activate = (event) => {
         event.stopPropagation();
         onClick();
+      };
+      group.addEventListener("click", activate);
+      group.addEventListener("keydown", (event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        activate(event);
       });
       group.appendChild(this.svgElement("title")).textContent = title;
       group.appendChild(this.svgElement("rect", { x: -size / 2, y: -size / 2, width: size, height: size, rx: size * 0.16, ry: size * 0.16 }));
@@ -1227,16 +1614,33 @@ function createMiniswarApp() {
       root.appendChild(star);
     },
 
-    appendShootTargets(root) {
+    appendActionTargets(root, type, onSelect) {
       const size = this.controlSize();
-      for (const target of this.shootTargets()) {
-        const center = target.center || this.unitWorldCenter((this.game?.units || []).find((unit) => unit.id === target.unitId) || {});
-        const group = this.svgElement("g", { class: "shoot-target", "data-arena-control": `shoot-${target.unitId}`, transform: `translate(${center.x} ${center.y})` });
-        group.addEventListener("click", (event) => {
-          event.stopPropagation();
-          void this.shootTarget(target.unitId);
+      const targets = this.actionTargetOptions(type);
+      for (const [index, target] of targets.entries()) {
+        const targetUnitId = target.targetUnitId || target.unitId;
+        const center = target.center || this.unitWorldCenter((this.game?.units || []).find((unit) => unit.id === targetUnitId) || {});
+        const sameUnitBefore = targets.slice(0, index).filter((candidate) => (candidate.targetUnitId || candidate.unitId) === targetUnitId).length;
+        const offset = sameUnitBefore * size * 0.72;
+        const title = `${this.actionLabel(type)}: ${this.targetLabelForAction(type, target)}`;
+        const group = this.svgElement("g", {
+          class: `shoot-target${target.useIndirect ? " indirect" : ""}`,
+          "data-arena-control": `${type}-${targetUnitId}-${target.useIndirect ? "indirect" : "direct"}`,
+          transform: `translate(${center.x + offset} ${center.y})`,
+          role: "button",
+          tabindex: "0",
+          "aria-label": title,
         });
-        const title = `${target.weapon} ${Math.round(target.rangeMm)}mm`;
+        const activate = (event) => {
+          event.stopPropagation();
+          onSelect(target);
+        };
+        group.addEventListener("click", activate);
+        group.addEventListener("keydown", (event) => {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          activate(event);
+        });
         group.appendChild(this.svgElement("title")).textContent = title;
         group.appendChild(this.svgElement("circle", { r: size * 0.42 }));
         group.appendChild(this.svgElement("line", { x1: -size * 0.62, y1: 0, x2: size * 0.62, y2: 0 }));
@@ -1309,12 +1713,11 @@ function createMiniswarApp() {
     },
 
     unitStatusText(unit, state = {}) {
-      const parts = [];
+      const parts = this.unitTags(unit).map((tag) => (tag === "dead-officer penalty" ? "officer -1 die" : tag));
       if (state.isEngaged ?? this.isEngagedUnit(unit.id)) parts.push("engaged");
-      if (unit.disordered) parts.push("disordered");
       if (state.isWinner ?? this.pendingCombatChoice()?.winningUnitId === unit.id) parts.push("winner");
       if (state.isLoser ?? this.pendingCombatChoice()?.losingUnitId === unit.id) parts.push("pushed");
-      return parts.join(" / ");
+      return [...new Set(parts)].join(" / ");
     },
 
     localUnitBounds(unit) {
@@ -1344,6 +1747,9 @@ function createMiniswarApp() {
         rect.setAttribute("width", terrain.width);
         rect.setAttribute("height", terrain.height);
         rect.setAttribute("class", `terrain ${terrain.type}`);
+        const title = document.createElementNS(ns, "title");
+        title.textContent = `${terrain.label || terrain.type}: ${terrain.type} terrain`;
+        rect.appendChild(title);
         root.appendChild(rect);
 
         const label = document.createElementNS(ns, "text");
@@ -1492,12 +1898,14 @@ function createArmiesManager() {
           moniker: this.mode === "template" ? line.defaultMoniker : line.moniker,
           miniCount: line.miniCount,
           currentHealth: line.currentHealth,
+          attachedToUnitId: line.attachedToUnitId || null,
         }),
       });
       if (response.ok) this.selected = this.mode === "template" ? response.template : response.army;
       this.syncSelectedListSummary();
       if (this.mode === "template") this.updateTemplateURL(this.selected.name);
       await Promise.all([this.loadTemplates(), this.loadArmies()]);
+      this.messages = [...(response.messages || []), ...(response.errors || [])];
     },
 
     syncSelectedListSummary() {
@@ -1549,6 +1957,72 @@ function createArmiesManager() {
 
     linePoints(line) {
       return (line.catalogUnit?.pts || 0) * (line.miniCount || 0);
+    },
+
+    lineAbilities(line) {
+      return (line?.catalogUnit?.special || [])
+        .map((ability) => (typeof ability === "string" ? ability : ability?.name || ""))
+        .map((ability) => ability.trim().replace(/\s+/g, " ").toLocaleLowerCase())
+        .filter(Boolean);
+    },
+
+    attachmentKind(line) {
+      const abilities = this.lineAbilities(line);
+      if (abilities.some((ability) => /^command(?:\s*\(\s*\d+\s*\))?$/.test(ability))) return "Command";
+      if (abilities.includes("champion")) return "Champion";
+      return "";
+    },
+
+    attachmentParentOptions(line) {
+      const kind = this.attachmentKind(line);
+      if (!kind) return [];
+      return (this.selected?.units || []).filter((candidate) => {
+        if (candidate.id === line.id || candidate.attachedToUnitId) return false;
+        const maxFigures = this.lineMaxFigures(candidate);
+        const attachedFigures = (this.selected?.units || [])
+          .filter((attachment) => attachment.id !== line.id && attachment.attachedToUnitId === candidate.id)
+          .reduce((total, attachment) => total + Number(attachment.miniCount || 0), 0);
+        if (!maxFigures || Number(candidate.miniCount || 0) + attachedFigures + 1 > maxFigures) return false;
+        if (kind === "Command") return true;
+        const candidateRace = candidate.catalogUnit?.race || candidate.catalogUnit?.nation;
+        const attachmentRace = line.catalogUnit?.race || line.catalogUnit?.nation;
+        return String(candidateRace || "").toLocaleLowerCase() === String(attachmentRace || "").toLocaleLowerCase();
+      });
+    },
+
+    lineMaxFigures(line) {
+      let width = Number(line?.catalogUnit?.baseWidthMm || 0);
+      let depth = Number(line?.catalogUnit?.baseDepthMm || 0);
+      if (!width || !depth) {
+        const dimensions = String(line?.catalogUnit?.base || "").match(/(\d+)\D+(\d+)/);
+        width = Number(dimensions?.[1] || 0);
+        depth = Number(dimensions?.[2] || 0);
+      }
+      return {
+        "25x25": 20,
+        "25x50": 10,
+        "50x50": 3,
+        "50x100": 1,
+        "100x50": 1,
+      }[`${width}x${depth}`] || 0;
+    },
+
+    lineDisplayName(line) {
+      const moniker = this.mode === "template" ? line.defaultMoniker : line.moniker;
+      return moniker?.trim() || line.catalogUnit?.unitName || line.id;
+    },
+
+    attachmentStatusLabel(line) {
+      if (!this.attachmentKind(line)) return "";
+      if (!line.attachedToUnitId) return "Standalone unit";
+      const parent = (this.selected?.units || []).find((candidate) => candidate.id === line.attachedToUnitId);
+      return parent ? `Attached to ${this.lineDisplayName(parent)} (${parent.id})` : `Attached to unavailable line ${line.attachedToUnitId}`;
+    },
+
+    lineCountLabel(line) {
+      const count = Number(line.miniCount || 0);
+      const noun = count === 1 ? "figure" : "figures";
+      return line.attachedToUnitId ? `${count} attached ${noun}` : `${count} ${noun}`;
     },
 
     entityPoints(entity, kind = "") {

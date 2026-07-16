@@ -1739,13 +1739,19 @@ func TestShootingShieldingDiceReductionCasualtiesMoraleAndSnapshot(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec, err := engine.ApplyAction(g, ActionRequest{PlayerID: 1, UnitID: "u1", Type: ActionShoot, TargetUnitID: "u2"})
+	if _, err := engine.ApplyAction(g, ActionRequest{PlayerID: 1, UnitID: "u1", Type: ActionShoot, TargetUnitID: "u2"}); err != nil {
+		t.Fatal(err)
+	}
+	if g.PendingChoice == nil || g.PendingChoice.Kind != "shielding_shoot" {
+		t.Fatalf("pending choice = %+v, want explicit shooting Shielding choice", g.PendingChoice)
+	}
+	rec, err := engine.ApplyAction(g, ActionRequest{PlayerID: 2, UnitID: "u2", Type: ActionResolveChoice, Choice: "shield:1"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	result := rec.Result.(map[string]any)["shooting"].(ShootResult)
-	if result.DiceCount != 4 {
-		t.Fatalf("dice = %d, want 4 after shielding reduction", result.DiceCount)
+	if result.DiceCount != 4 || result.ShieldingLevel != 1 {
+		t.Fatalf("shooting = %+v, want 4 dice after Shielding 1", result)
 	}
 	if len(result.Casualties) == 0 || len(result.MoraleTests) == 0 {
 		t.Fatalf("shooting result should include casualties and morale: %+v", result)
@@ -2134,4 +2140,881 @@ func hasCombatModifier(modifiers []CombatModifier, label string) bool {
 		}
 	}
 	return false
+}
+
+func TestAttachedProfilesOfficerElectionAndExactAbilityParsing(t *testing.T) {
+	engine := NewEngine(11)
+	g, err := engine.NewGame(Setup{
+		Player1: UnitSetup{
+			BaseWidthMM: 25, BaseDepthMM: 25, Count: 2, Name: "Guard", Nation: "Dwarf",
+			Stats: UnitStats{A: 4, D: 8, CD: 1, H: 1},
+			Attachments: []MiniSetup{
+				{Name: "Captain", Nation: "Human", ArmyUnitID: "captain-line", Stats: UnitStats{A: 6, D: 9, CD: 2, H: 2, Pts: 90}, Special: []string{"Command (1)", "Wild Charge"}},
+				{Name: "Thane", Nation: "Dwarf", ArmyUnitID: "thane-line", Stats: UnitStats{A: 5, D: 10, CD: 2, H: 3, Pts: 50}, Special: []string{"Champion", "Water Walk"}},
+			},
+		},
+		Player2: UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unit := g.Units[0]
+	if len(unit.Minis) != 4 || !unit.Minis[2].IsAttachment || unit.Minis[2].ArmyUnitID != "captain-line" || unit.Minis[2].Stats.Pts != 90 {
+		t.Fatalf("attached mini profiles not preserved: %+v", unit.Minis)
+	}
+	if !unit.Minis[2].IsOfficer || unit.Minis[3].IsOfficer || unit.Minis[2].Rank != 0 || unit.Minis[2].File != 1 {
+		t.Fatalf("highest-points commander should be the front-center Officer: %+v", unit.Minis)
+	}
+	if !hasSpecialAbility(unit, "Waterwalk") || !hasSpecialAbility(unit, "Water Walk") {
+		t.Fatal("Water Walk and Waterwalk should canonicalize to one exact ability")
+	}
+	wildOnly := Unit{Special: []string{"Wild Charge", "Magic Items"}}
+	if hasSpecialAbility(wildOnly, "Charge") {
+		t.Fatal("Charge must not substring-match Wild Charge")
+	}
+	if !hasSpecialAbility(wildOnly, "Wild Charge") || !hasSpecialAbility(wildOnly, "Magic Items") {
+		t.Fatal("exact boolean abilities were not found")
+	}
+	if got := unitAbilityLevel(Unit{Special: []string{"Shielding (3)"}}, "Shielding"); got != 3 {
+		t.Fatalf("Shielding level = %d, want 3", got)
+	}
+	if hasSpecialAbility(Unit{Special: []string{"Shielding elite"}}, "Shielding") {
+		t.Fatal("ability parser accepted a non-exact suffix")
+	}
+}
+
+func TestCommanderAuraCommandChainMonsterExclusionAndOfficerDeath(t *testing.T) {
+	engine := NewEngine(12)
+	g, err := engine.NewGame(Setup{
+		Player1Units: []UnitSetup{
+			{
+				BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Name: "Command",
+				Stats:       UnitStats{A: 9, D: 8, CD: 1, H: 1},
+				Attachments: []MiniSetup{{Name: "General", Stats: UnitStats{A: 1, D: 10, CD: 2, H: 1, Pts: 100}, Special: []string{"Command (2)"}}},
+			},
+			{BaseWidthMM: 25, BaseDepthMM: 25, Count: 2, Name: "Infantry", Stats: UnitStats{A: 5, D: 8, CD: 1, H: 1}},
+			{BaseWidthMM: 50, BaseDepthMM: 100, Count: 1, Name: "Monster", Stats: UnitStats{A: 5, D: 10, CD: 2, H: 4}, Special: []string{"Monster"}},
+		},
+		Player2: UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Stats: UnitStats{A: 5, D: 8, H: 1}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range g.Units {
+		g.Units[i].Placed = true
+		g.Units[i].X = 100 + float64(i*35)
+		g.Units[i].Y = 200
+	}
+	g.Phase = "awaiting_activation"
+	g.ActivePlayer = 1
+	if got := activationTarget(g.Units[0]); got != 1 {
+		t.Fatalf("commander activation target = %d, want its A 1 instead of base target", got)
+	}
+	if got := activationDiceCount(g, g.Units[1]); got != 3 {
+		t.Fatalf("commander aura activation dice = %d, want capped 3", got)
+	}
+	if _, _, err := engine.Activate(g, ActivateRequest{PlayerID: 1, UnitID: "u1"}); err != nil {
+		t.Fatal(err)
+	}
+	if g.PendingChoice == nil || g.PendingChoice.Kind != "command_activation" {
+		t.Fatalf("successful commander activation should stage a choice: %+v", g.PendingChoice)
+	}
+	for _, option := range g.PendingChoice.Options {
+		if option.TargetUnitID == "p1-u3" {
+			t.Fatal("Monster was offered as a positive Command target")
+		}
+	}
+	if _, err := engine.ApplyAction(g, ActionRequest{PlayerID: 1, UnitID: "u1", Type: ActionResolveChoice, Choice: "unit:p1-u2"}); err != nil {
+		t.Fatal(err)
+	}
+	if g.CurrentActivation == nil || g.CurrentActivation.UnitID != "p1-u2" || !g.CurrentActivation.IsCommandFollowUp || g.CommandChain == nil {
+		t.Fatalf("Command follow-up did not internally start: activation=%+v chain=%+v", g.CurrentActivation, g.CommandChain)
+	}
+
+	unit := &g.Units[1]
+	officerKey := ""
+	for _, mini := range unit.Minis {
+		if mini.IsOfficer {
+			officerKey = mini.Key
+		}
+	}
+	hits := applyHitsToOfficer(unit, 1)
+	if len(hits.Casualties) != 1 || !hits.Casualties[0].OfficerDied || unit.OfficerDeaths != 1 {
+		t.Fatalf("Officer death feedback/state = %+v unit=%+v", hits, unit)
+	}
+	if hits.Casualties[0].MiniKey != officerKey || hits.Casualties[0].PromotedOfficerMiniKey == "" {
+		t.Fatalf("Officer targeting/promotion = %+v", hits.Casualties[0])
+	}
+	if got := activationDiceCount(g, *unit); got != 2 {
+		t.Fatalf("Officer death plus commander aura dice = %d, want 2", got)
+	}
+}
+
+func TestChampionDieOfficerTargetChoicePersistsAndBypassesLastToDie(t *testing.T) {
+	engine := NewEngine(13)
+	g := shootingTestGame(t,
+		UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Stats: UnitStats{A: 20, D: 8, CD: 1, H: 1}, Equipment: []string{"Bow"}, Special: []string{"Champion"}},
+		UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 2, Stats: UnitStats{A: 1, D: 1, CD: 1, H: 1}},
+	)
+	if _, err := engine.ApplyAction(g, ActionRequest{PlayerID: 1, UnitID: "u1", Type: ActionShoot, TargetUnitID: "u2"}); err != nil {
+		t.Fatal(err)
+	}
+	if g.PendingChoice == nil || g.PendingChoice.Kind != "champion_officer_target" || g.StagedResolution == nil || g.StagedResolution.Shoot == nil {
+		t.Fatalf("Champion hit should stage Officer choice: pending=%+v staged=%+v", g.PendingChoice, g.StagedResolution)
+	}
+	staged := g.StagedResolution.Shoot
+	if staged.ChampionDieIndex == nil || len(staged.Dice) != 1 || staged.Dice[0].Kind != "champion" || staged.Dice[0].Hits < 2 {
+		t.Fatalf("Champion die annotation/hit bonus missing: %+v", staged)
+	}
+	snapshot, err := Snapshot(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := Restore(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored.PendingChoice == nil || restored.StagedResolution == nil || restored.StagedResolution.Shoot == nil {
+		t.Fatal("staged Champion choice did not survive restore")
+	}
+	target := &g.Units[1]
+	officer, err := pivotAnchor(target, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.ApplyAction(g, ActionRequest{PlayerID: 1, UnitID: "u1", Type: ActionResolveChoice, Choice: "officer:" + officer.Key}); err != nil {
+		t.Fatal(err)
+	}
+	if target.OfficerDeaths != 1 {
+		t.Fatalf("targeted Officer was not killed: %+v", target)
+	}
+	ordinaryAlive := false
+	for _, mini := range target.Minis {
+		if mini.Key != officer.Key && !mini.Removed {
+			ordinaryAlive = true
+		}
+	}
+	if !ordinaryAlive {
+		t.Fatal("Officer targeting should bypass last-to-die while an ordinary figure remains")
+	}
+}
+
+func TestAimedFireClosestTargetAndOptionalIndirectFire(t *testing.T) {
+	g := shootingTestGame(t,
+		UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Stats: UnitStats{A: 6, D: 8, CD: 1, H: 1}, Equipment: []string{"Bow"}},
+		UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Stats: UnitStats{A: 5, D: 8, CD: 1, H: 3}},
+	)
+	closer := formationUnit("near", 2, 210, 245, 180, 1)
+	closer.Stats = UnitStats{A: 5, D: 8, H: 3}
+	setMiniHealth(&closer, 3)
+	g.Units = append(g.Units, closer)
+	if _, err := legalShootTarget(g, g.Units[0], g.Units[1], g.CurrentActivation); err == nil {
+		t.Fatal("ordinary shooting should reject a farther eligible target")
+	}
+	g.Units[0].Special = []string{"Aimed Fire"}
+	if _, err := legalShootTarget(g, g.Units[0], g.Units[1], g.CurrentActivation); err != nil {
+		t.Fatalf("Aimed Fire should allow the farther visible target: %v", err)
+	}
+
+	engine := NewEngine(14)
+	indirect := shootingTestGameWithBlocker(t, []string{"Indirect Fire"})
+	if _, err := engine.ApplyAction(indirect, ActionRequest{PlayerID: 1, UnitID: "u1", Type: ActionShoot, TargetUnitID: "u2"}); err == nil {
+		t.Fatal("Indirect Fire must be explicitly selected; direct fire should remain blocked")
+	}
+	rec, err := engine.ApplyAction(indirect, ActionRequest{PlayerID: 1, UnitID: "u1", Type: ActionShoot, TargetUnitID: "u2", UseIndirect: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shoot := rec.Result.(map[string]any)["shooting"].(ShootResult)
+	if !shoot.UsedIndirect || !shoot.LOS.Indirect || !hasCombatModifier(shoot.Modifiers, "indirect fire") {
+		t.Fatalf("Indirect Fire result lacks explicit LOS/modifier feedback: %+v", shoot)
+	}
+}
+
+func TestArtilleryCrewMoveShootExclusionAndChargeBraceCourageHorrific(t *testing.T) {
+	artillery := formationUnit("gun", 1, 100, 300, 0, 1)
+	artillery.Stats = UnitStats{A: 5, D: 8, CD: 2, H: 3}
+	artillery.Special = []string{"Artillery", "Crew (3)"}
+	if got := shootingDiceCount(artillery, formationUnit("target", 2, 100, 100, 180, 1), 0); got != 6 {
+		t.Fatalf("Crew (3) artillery shooting dice = %d, want 6", got)
+	}
+	if got := combatDiceCount(artillery, CombatFaceFront); got != 6 {
+		t.Fatalf("Crew (3) artillery combat dice = %d, want 6", got)
+	}
+	g := shootingTestGame(t,
+		UnitSetup{BaseWidthMM: 100, BaseDepthMM: 50, Count: 1, Stats: artillery.Stats, Equipment: []string{"Ballista"}, Special: artillery.Special},
+		UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Stats: UnitStats{A: 5, D: 8, H: 3}},
+	)
+	g.CurrentActivation.MovesTaken = 1
+	if containsString(LegalActions(g), ActionShoot) {
+		t.Fatal("Artillery should not expose Shoot after moving")
+	}
+	g.CurrentActivation.MovesTaken = 0
+	g.CurrentActivation.ShotsTaken = 1
+	if containsString(LegalActions(g), ActionMove) {
+		t.Fatal("Artillery should not expose Move after shooting")
+	}
+
+	charger := formationUnit("charge", 1, 0, 0, 0, 1)
+	charger.Stats = UnitStats{A: 5}
+	charger.Special = []string{"Charge (2)"}
+	braced := formationUnit("brace", 2, 0, 0, 180, 1)
+	braced.Stats = UnitStats{D: 8}
+	braced.Special = []string{"Brace"}
+	target, modifiers := combatTargetNumber(&Game{}, charger, braced, CombatFaceFront, CombatFaceFront, charger.ID, false)
+	if target != 3 || !hasCombatModifier(modifiers, "Charge") || !hasCombatModifier(modifiers, "Brace reduces Charge") {
+		t.Fatalf("Charge/Brace target = %d modifiers=%+v, want base 3 plus rank 1 and net Charge -1", target, modifiers)
+	}
+	braced.Special = []string{"Courage (2)"}
+	moraleTarget, moraleModifiers := moraleTargetNumber(braced, false, false)
+	if moraleTarget != braced.Stats.A-2 || !hasCombatModifier(moraleModifiers, "Courage") {
+		t.Fatalf("Courage morale target=%d modifiers=%+v", moraleTarget, moraleModifiers)
+	}
+	braced.OfficerDeaths = 1
+	horrific := formationUnit("horror", 1, 0, 0, 0, 1)
+	horrific.Special = []string{"Horrific"}
+	moraleGame := &Game{RandomSeed: 3, Units: []Unit{braced, horrific}}
+	if rolls := rollMoraleDice(moraleGame, braced, horrific); len(rolls) != 1 {
+		t.Fatalf("Officer death plus Horrific should leave minimum one morale die, got %v", rolls)
+	}
+}
+
+func TestDiscorporateBreathsTagsAndRoundExpiry(t *testing.T) {
+	engine := NewEngine(15)
+	g := shootingTestGame(t,
+		UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Stats: UnitStats{A: 5, D: 8, CD: 1, H: 2}, Special: []string{"Discorporate"}},
+		UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Stats: UnitStats{A: 5, D: 8, H: 2}},
+	)
+	rec, err := engine.ApplyAction(g, ActionRequest{PlayerID: 1, UnitID: "u1", Type: ActionDiscorporate, X: 350, Y: 300, FacingDeg: 90})
+	if err != nil {
+		t.Fatal(err)
+	}
+	teleport := rec.Result.(map[string]any)["discorporate"].(MoveResult)
+	if teleport.Status != "discorporated" || g.Units[0].X != 350 || g.Units[0].FacingDeg != 90 || g.CurrentActivation != nil {
+		t.Fatalf("Discorporate did not replace the activation: result=%+v unit=%+v activation=%+v", teleport, g.Units[0], g.CurrentActivation)
+	}
+
+	fireGame := shootingTestGame(t,
+		UnitSetup{BaseWidthMM: 50, BaseDepthMM: 100, Count: 1, Stats: UnitStats{A: 8, D: 10, CD: 2, H: 4}, Special: []string{"Fire Breath"}},
+		UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Stats: UnitStats{A: 2, D: 8, F: 3, H: 20}},
+	)
+	setMiniHealth(&fireGame.Units[1], 20)
+	fireRec, err := engine.ApplyAction(fireGame, ActionRequest{PlayerID: 1, UnitID: "u1", Type: ActionFireBreath, TargetUnitID: "u2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fire := fireRec.Result.(map[string]any)["fireBreath"].(ShootResult)
+	if fire.DiceCount != 5 || fire.ShieldingLevel != 0 || len(fire.MoraleTests) != 1 {
+		t.Fatalf("Fire Breath must roll five, ignore Shielding, and force morale: %+v", fire)
+	}
+
+	poisonGame := shootingTestGame(t,
+		UnitSetup{BaseWidthMM: 50, BaseDepthMM: 100, Count: 1, Stats: UnitStats{A: 8, D: 10, CD: 2, H: 4}, Special: []string{"Poisonous Breath"}},
+		UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Stats: UnitStats{A: 2, D: 8, F: 3, H: 20}},
+	)
+	setMiniHealth(&poisonGame.Units[1], 20)
+	poisonRec, err := engine.ApplyAction(poisonGame, ActionRequest{PlayerID: 1, UnitID: "u1", Type: ActionPoisonousBreath, TargetUnitID: "u2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	poison := poisonRec.Result.(map[string]any)["poisonousBreath"].(ShootResult)
+	if poison.DiceCount != 5 || len(poison.MoraleTests) != 0 || !unitHasTag(poisonGame.Units[1], "poisoned", poisonGame.Round) || poisonGame.Units[1].Stats.F != 2 {
+		t.Fatalf("Poisonous Breath result/tag/F penalty = %+v target=%+v", poison, poisonGame.Units[1])
+	}
+	expireRoundTags(poisonGame, poisonGame.Round)
+	if unitHasTag(poisonGame.Units[1], "poisoned", poisonGame.Round) || poisonGame.Units[1].Stats.F != 3 {
+		t.Fatalf("poisoned tag/F penalty did not expire: %+v", poisonGame.Units[1])
+	}
+}
+
+func TestFireOverNimbleFlyingWaterwalkAndMonsterMetadata(t *testing.T) {
+	fireOver := shootingTestGameWithBlocker(t, []string{"Fire Over"})
+	if !containsString(LegalActions(fireOver), ActionShoot) {
+		t.Fatal("Fire Over should ignore one ordinary unit within 3 inches")
+	}
+	fireOver.Units[1].Special = []string{"Large"}
+	if containsString(LegalActions(fireOver), ActionShoot) {
+		t.Fatal("Fire Over must not ignore a Large blocker")
+	}
+
+	terrain := []TerrainZone{
+		{ID: "rough", Type: TerrainRough, Shape: "rect", X: 0, Y: 0, Width: 100, Height: 180},
+		{ID: "water", Type: TerrainWater, Shape: "rect", X: 100, Y: 0, Width: 100, Height: 180},
+	}
+	base := formationUnit("walker", 1, 10, 120, 0, 1)
+	base.MovementLimitMM = 100
+	ordinary := cloneUnit(base)
+	moved, err := applyMove(&ordinary, &Activation{}, ActionRequest{Direction: "forward", DistanceMM: 80}, terrain, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if moved != 50 {
+		t.Fatalf("ordinary rough movement = %.0f, want 50", moved)
+	}
+	nimble := cloneUnit(base)
+	nimble.Special = []string{"Nimble"}
+	moved, err = applyMove(&nimble, &Activation{}, ActionRequest{Direction: "forward", DistanceMM: 80}, terrain, nil)
+	if err != nil || moved != 80 {
+		t.Fatalf("Nimble rough movement = %.0f err=%v, want 80", moved, err)
+	}
+	water := formationUnit("water", 1, 110, 120, 0, 1)
+	water.MovementLimitMM = 100
+	water.Special = []string{"Waterwalk"}
+	moved, err = applyMove(&water, &Activation{}, ActionRequest{Direction: "forward", DistanceMM: 80}, terrain, nil)
+	if err != nil || moved != 80 {
+		t.Fatalf("Waterwalk water movement = %.0f err=%v, want 80", moved, err)
+	}
+
+	flying := formationUnit("fly", 1, 300, 220, 0, 1)
+	flying.Special = []string{"Flying", "Magic Items"}
+	flying.MovementLimitMM = 200
+	flyGame := &Game{
+		Battlemap: Battlemap{Name: "fly", WidthMM: 600, HeightMM: 400, Terrains: []TerrainZone{{ID: "wall", Type: TerrainImpassable, Shape: "rect", X: 280, Y: 100, Width: 80, Height: 80}}},
+		Units:     []Unit{flying}, CurrentActivation: &Activation{UnitID: "fly", PlayerID: 1, Success: true, ActionsRemaining: 2},
+	}
+	move, err := NewEngine(16).applyMove(flyGame, &flyGame.Units[0], flyGame.CurrentActivation, ActionRequest{Direction: "forward", DistanceMM: 150}, 0)
+	if err != nil || move.DistanceMM != 150 {
+		t.Fatalf("Flying should cross impassable terrain: move=%+v err=%v", move, err)
+	}
+	monster := Unit{Special: []string{"Monster", "Magic Items"}}
+	if !hasChampionDie(monster) || !hasSpecialAbility(monster, "Magic Items") {
+		t.Fatal("Monster Champion die or metadata-only Magic Items missing")
+	}
+	if _, err := newUnit(1, "bad", "Hydra", UnitSetup{BaseWidthMM: 50, BaseDepthMM: 50, Count: 2, Special: []string{"Monster"}}, 5, 0, 0, 0); err == nil {
+		t.Fatal("Monster should be rejected unless it is a unit-of-one")
+	}
+}
+
+func TestStoneGazeAndRegenerateTriggerOnFailedActivationAndBlockActions(t *testing.T) {
+	engine := NewEngine(17)
+	g, err := engine.NewGame(Setup{
+		Player1: UnitSetup{
+			BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Name: "Gorgon",
+			Stats: UnitStats{A: 20, D: 9, CD: 1, H: 3}, Special: []string{"Stone Gaze", "Regenerate (2)"},
+		},
+		Player2: UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Name: "Target", Stats: UnitStats{A: 20, D: 8, H: 3}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Phase = "awaiting_activation"
+	g.ActivePlayer = 1
+	g.Units[0].Placed = true
+	g.Units[0].X, g.Units[0].Y, g.Units[0].FacingDeg = 100, 300, 0
+	g.Units[0].Minis[0].HealthRemaining = 1
+	g.Units[0].ActivationNumber = 20
+	g.Units[1].Placed = true
+	g.Units[1].X, g.Units[1].Y, g.Units[1].FacingDeg = 100, 100, 180
+	g.Units[1].Disordered = true
+	nearFriend := oneMiniUnit("u3", 2, 250, 100, 180)
+	nearFriend.Stats.A = 20
+	nearFriend.Disordered = true
+	g.Units = append(g.Units, nearFriend)
+	rec, _, err := engine.Activate(g, ActivateRequest{PlayerID: 1, UnitID: "u1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Result.(map[string]any)["success"].(bool) {
+		t.Fatal("activation target 20 should fail on D10s")
+	}
+	if g.Units[0].Minis[0].HealthRemaining != 3 {
+		t.Fatalf("Regenerate on failed activation health=%d, want 3", g.Units[0].Minis[0].HealthRemaining)
+	}
+	if g.PendingChoice == nil || g.PendingChoice.Kind != "stone_gaze" || g.Phase != "pending_choice" {
+		t.Fatalf("Stone Gaze did not trigger on failed activation: %+v", g.PendingChoice)
+	}
+	if _, err := engine.ApplyAction(g, ActionRequest{PlayerID: 1, UnitID: "u1", Type: ActionMove, Direction: "forward", DistanceMM: 10}); err == nil {
+		t.Fatal("unrelated actions must be blocked by Stone Gaze choice")
+	}
+	snapshot, err := Snapshot(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := Restore(snapshot)
+	if err != nil || restored.PendingChoice == nil || restored.StagedResolution == nil {
+		t.Fatalf("Stone Gaze staged state did not restore: game=%+v err=%v", restored, err)
+	}
+	choice := g.PendingChoice.Options[0].ID
+	resolve, err := engine.ApplyAction(g, ActionRequest{PlayerID: 1, UnitID: "u1", Type: ActionResolveChoice, Choice: choice})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := resolve.Result.(map[string]any)
+	if _, ok := result["roll"]; !ok || g.PendingChoice != nil {
+		t.Fatalf("Stone Gaze resolution feedback/state = %+v pending=%+v", result, g.PendingChoice)
+	}
+	morale := result["moraleTests"].([]MoraleTestResult)
+	broken := result["brokenUnits"].([]string)
+	if len(morale) != 2 || morale[0].UnitID != "u2" || morale[0].Cascade || morale[1].UnitID != "u3" || !morale[1].Cascade ||
+		!containsString(broken, "u2") || !containsString(broken, "u3") {
+		t.Fatalf("Stone Gaze morale/cascade feedback = tests %+v broken %v", morale, broken)
+	}
+	if !g.Units[1].Broken || !g.Units[2].Broken || !moraleTestedThisRound(g)["u2"] || !moraleTestedThisRound(g)["u3"] {
+		t.Fatalf("Stone Gaze morale/cascade state = target %+v nearby %+v history %v", g.Units[1], g.Units[2], moraleTestedThisRound(g))
+	}
+}
+
+func TestStoneGazeMoraleCarriesIntoResumedCombat(t *testing.T) {
+	engine := NewEngine(27)
+	g, err := engine.NewGame(Setup{
+		Player1: UnitSetup{
+			BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Name: "Gorgon",
+			Stats: UnitStats{A: 20, D: 100, CD: 1, H: 20}, Special: []string{"Stone Gaze"},
+		},
+		Player2: UnitSetup{
+			BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Name: "Target",
+			Stats: UnitStats{A: 20, D: 1, CD: 1, H: 20},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Phase = "awaiting_activation"
+	g.ActivePlayer = 1
+	g.Units[0].Placed = true
+	g.Units[0].X, g.Units[0].Y, g.Units[0].FacingDeg = 100, 100, 0
+	g.Units[0].ActivationNumber = 20
+	setMiniHealth(&g.Units[0], 20)
+	g.Units[1].Placed = true
+	g.Units[1].X, g.Units[1].Y, g.Units[1].FacingDeg = 100, 75, 180
+	setMiniHealth(&g.Units[1], 20)
+	g.Engagements = []CombatEngagement{{
+		ID: "stone-combat", AttackerUnitID: "u1", DefenderUnitID: "u2", DefenderFace: CombatFaceFront,
+		Round: 1, CreatedActionIndex: -1, Active: true,
+	}}
+	if _, _, err := engine.Activate(g, ActivateRequest{PlayerID: 1, UnitID: "u1"}); err != nil {
+		t.Fatal(err)
+	}
+	resolve, err := engine.ApplyAction(g, ActionRequest{
+		PlayerID: 1, UnitID: "u1", Type: ActionResolveChoice, Choice: g.PendingChoice.Options[0].ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := resolve.Result.(map[string]any)
+	stoneMorale := result["moraleTests"].([]MoraleTestResult)
+	combats := result["combatRounds"].([]CombatRoundResult)
+	if len(stoneMorale) != 1 || stoneMorale[0].UnitID != "u2" || len(combats) != 1 {
+		t.Fatalf("Stone Gaze/resumed combat feedback = morale %+v combats %+v", stoneMorale, combats)
+	}
+	for _, morale := range combats[0].MoraleTests {
+		if morale.UnitID == "u2" {
+			t.Fatalf("resumed combat repeated Stone Gaze morale test: %+v", combats[0].MoraleTests)
+		}
+	}
+	if !g.Units[1].Disordered || g.Units[1].Broken {
+		t.Fatalf("target took morale more than once: %+v", g.Units[1])
+	}
+}
+
+func TestCombatShieldingChoiceAndWildChargeResponseAreStagedAndReplaySafe(t *testing.T) {
+	engine := NewEngine(18)
+	attacker := formationUnit("a", 1, 100, 100, 0, 2)
+	attacker.Stats = UnitStats{A: 5, D: 8, CD: 2, H: 10}
+	setMiniHealth(&attacker, 10)
+	defender := formationUnit("d", 2, 100, 75, 180, 2)
+	defender.Stats = UnitStats{A: 5, D: 8, CD: 2, H: 10}
+	defender.Special = []string{"Shielding (2)"}
+	setMiniHealth(&defender, 10)
+	engagement := CombatEngagement{ID: "shield", AttackerUnitID: "a", DefenderUnitID: "d", DefenderFace: CombatFaceFront, Active: true, Round: 1, CreatedActionIndex: 0}
+	g := &Game{
+		Round: 1, ActivePlayer: 1, Phase: "activated", RandomSeed: 18, Battlemap: Battlemaps()[0],
+		Units: []Unit{attacker, defender}, Engagements: []CombatEngagement{engagement},
+		CurrentActivation: &Activation{UnitID: "a", PlayerID: 1, Success: true, ActionsRemaining: 2},
+	}
+	initial := engine.resolveCombatRound(g, engagement, 5, "a", nil)
+	if initial.Attacker.DiceCount != 0 || g.PendingChoice == nil || g.PendingChoice.Kind != "shielding_combat" {
+		t.Fatalf("combat Shielding should stage before rolls: combat=%+v pending=%+v", initial, g.PendingChoice)
+	}
+	rec, err := engine.ApplyAction(g, ActionRequest{PlayerID: 2, UnitID: "d", Type: ActionResolveChoice, Choice: "shield:2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	combat := rec.Result.(map[string]any)["combat"].(CombatRoundResult)
+	if combat.Attacker.DiceCount != 2 || combat.Defender.DiceCount != 2 || combat.Attacker.ShieldingDiceLost != 2 || combat.Defender.ShieldingDiceLost != 2 {
+		t.Fatalf("Shielding combat dice = attacker %+v defender %+v", combat.Attacker, combat.Defender)
+	}
+
+	wildAttacker := formationUnit("wild", 1, 100, 100, 0, 1)
+	wildAttacker.Stats = UnitStats{A: 3, D: 8, CD: 2, H: 20}
+	wildAttacker.Special = []string{"Wild Charge"}
+	setMiniHealth(&wildAttacker, 20)
+	wildDefender := formationUnit("other", 2, 100, 75, 180, 1)
+	wildDefender.Stats = UnitStats{A: 3, D: 8, CD: 2, H: 20}
+	setMiniHealth(&wildDefender, 20)
+	wildEngagement := CombatEngagement{ID: "wild-combat", AttackerUnitID: "wild", DefenderUnitID: "other", DefenderFace: CombatFaceFront, Active: true, Round: 1, CreatedActionIndex: 0}
+	wildGame := &Game{
+		Round: 1, ActivePlayer: 1, Phase: "activated", RandomSeed: 99, Battlemap: Battlemaps()[0],
+		Units: []Unit{wildAttacker, wildDefender}, Engagements: []CombatEngagement{wildEngagement},
+		CurrentActivation: &Activation{UnitID: "wild", PlayerID: 1, Success: true, ActionsRemaining: 2},
+	}
+	rolled := engine.resolveCombatRound(wildGame, wildEngagement, 7, "wild", nil)
+	if wildGame.PendingChoice == nil || wildGame.PendingChoice.Kind != "wild_charge" || len(rolled.Attacker.Dice) == 0 {
+		t.Fatalf("Wild Charge should stage after annotated rolls: combat=%+v pending=%+v", rolled, wildGame.PendingChoice)
+	}
+	beforeReroll, err := Snapshot(wildGame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.ApplyAction(wildGame, ActionRequest{PlayerID: 1, UnitID: "wild", Type: ActionResolveChoice, Choice: "reroll:0"}); err != nil {
+		t.Fatal(err)
+	}
+	if wildGame.PendingChoice == nil || wildGame.PendingChoice.Kind != "wild_charge_response" || wildGame.StagedResolution == nil {
+		t.Fatalf("opponent Wild Charge response was not staged: %+v", wildGame.PendingChoice)
+	}
+	liveReroll := wildGame.StagedResolution.Combat.Attacker.Dice[0].Value
+	replay, err := Restore(beforeReroll)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.ApplyAction(replay, ActionRequest{PlayerID: 1, UnitID: "wild", Type: ActionResolveChoice, Choice: "reroll:0"}); err != nil {
+		t.Fatal(err)
+	}
+	if replay.StagedResolution.Combat.Attacker.Dice[0].Value != liveReroll {
+		t.Fatalf("restored Wild Charge reroll=%d, want deterministic %d", replay.StagedResolution.Combat.Attacker.Dice[0].Value, liveReroll)
+	}
+	final, err := engine.ApplyAction(wildGame, ActionRequest{PlayerID: 2, UnitID: "other", Type: ActionResolveChoice, Choice: ChoiceDecline})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved := final.Result.(map[string]any)["combat"].(CombatRoundResult)
+	if resolved.Attacker.Dice[0].RerolledFrom == nil || wildGame.PendingChoice != nil {
+		t.Fatalf("Wild Charge final staged result = %+v pending=%+v", resolved.Attacker.Dice[0], wildGame.PendingChoice)
+	}
+}
+
+func TestSetupUsesActivationStatAndValidatesAttachmentRace(t *testing.T) {
+	engine := NewEngine(21)
+	g, err := engine.NewGame(Setup{
+		Player1: UnitSetup{
+			BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Nation: "North", Race: "Elf",
+			Stats:       UnitStats{A: 3, H: 9},
+			Attachments: []MiniSetup{{Name: "Warden", Nation: "South", Race: "Elf", Special: []string{"Champion"}}},
+		},
+		Player2: UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.Units[0].ActivationNumber != 3 {
+		t.Fatalf("activation number = %d, want A 3 rather than H 9", g.Units[0].ActivationNumber)
+	}
+	if g.Units[0].Race != "Elf" || g.Units[0].Minis[0].Race != "Elf" || g.Units[0].Minis[1].Race != "Elf" {
+		t.Fatalf("race was not carried through unit and mini profiles: %+v", g.Units[0])
+	}
+
+	base := UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Nation: "Same Nation", Race: "Elf"}
+	base.Attachments = []MiniSetup{{Nation: "Same Nation", Race: "Orc", Special: []string{"Champion"}}}
+	if _, err := newUnit(1, "champion", "Champion", base, 3, 0, 0, 0); err == nil {
+		t.Fatal("Champion-only attachment with a different race was accepted")
+	}
+	base.Attachments = []MiniSetup{{Race: "Orc", Special: []string{"Command (1)"}}}
+	if _, err := newUnit(1, "command", "Command", base, 3, 0, 0, 0); err != nil {
+		t.Fatalf("Command attachment should accept any race: %v", err)
+	}
+	base.Attachments = []MiniSetup{{Race: "Orc", Special: []string{"Champion", "Command (1)"}}}
+	if _, err := newUnit(1, "dual", "Dual", base, 3, 0, 0, 0); err != nil {
+		t.Fatalf("dual Command+Champion should follow Command eligibility: %v", err)
+	}
+	base.Attachments = []MiniSetup{{Race: "Elf", Special: []string{"Championed"}}}
+	if _, err := newUnit(1, "plain", "Plain", base, 3, 0, 0, 0); err == nil {
+		t.Fatal("attachment without exact Champion or Command was accepted")
+	}
+}
+
+func TestMoraleHistoryRecognizesStagedCombatAndDirectFireBreath(t *testing.T) {
+	combat := CombatRoundResult{MoraleTests: []MoraleTestResult{{UnitID: "combat-unit"}}}
+	fire := ShootResult{MoraleTests: []MoraleTestResult{{UnitID: "fire-unit"}}}
+	g := &Game{
+		Round: 4,
+		ActionHistory: []ActionRecord{{
+			Round: 4,
+			Result: map[string]any{
+				"combat":     combat,
+				"fireBreath": fire,
+			},
+		}},
+	}
+	tested := moraleTestedThisRound(g)
+	if !tested["combat-unit"] || !tested["fire-unit"] {
+		t.Fatalf("morale history missed staged combat or Fire Breath result: %v", tested)
+	}
+}
+
+func TestBreathAttacksCompleteGameAfterDirectAndStagedResolution(t *testing.T) {
+	engine := NewEngine(22)
+	fireGame := shootingTestGame(t,
+		UnitSetup{BaseWidthMM: 50, BaseDepthMM: 100, Count: 1, Stats: UnitStats{A: 20, D: 8, H: 4}, Special: []string{"Fire Breath"}},
+		UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Stats: UnitStats{A: 1, D: 1, H: 1}},
+	)
+	if _, err := engine.ApplyAction(fireGame, ActionRequest{PlayerID: 1, UnitID: "u1", Type: ActionFireBreath, TargetUnitID: "u2"}); err != nil {
+		t.Fatal(err)
+	}
+	if fireGame.Phase != "complete" || fireGame.WinnerPlayerID != 1 {
+		t.Fatalf("resolved Fire Breath did not complete the game: phase=%q winner=%d", fireGame.Phase, fireGame.WinnerPlayerID)
+	}
+
+	poisonGame := shootingTestGame(t,
+		UnitSetup{BaseWidthMM: 50, BaseDepthMM: 100, Count: 1, Stats: UnitStats{A: 20, D: 8, H: 4}, Special: []string{"Poisonous Breath"}},
+		UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Stats: UnitStats{A: 1, D: 8, H: 1}},
+	)
+	if _, err := engine.ApplyAction(poisonGame, ActionRequest{PlayerID: 1, UnitID: "u1", Type: ActionPoisonousBreath, TargetUnitID: "u2"}); err != nil {
+		t.Fatal(err)
+	}
+	if poisonGame.Phase != "complete" || poisonGame.WinnerPlayerID != 1 {
+		t.Fatalf("resolved Poisonous Breath did not complete the game: phase=%q winner=%d", poisonGame.Phase, poisonGame.WinnerPlayerID)
+	}
+
+	stagedGame := shootingTestGame(t,
+		UnitSetup{BaseWidthMM: 50, BaseDepthMM: 100, Count: 1, Stats: UnitStats{A: 20, D: 8, H: 4}, Special: []string{"Fire Breath", "Champion"}},
+		UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Stats: UnitStats{A: 1, D: 1, H: 1}},
+	)
+	if _, err := engine.ApplyAction(stagedGame, ActionRequest{PlayerID: 1, UnitID: "u1", Type: ActionFireBreath, TargetUnitID: "u2"}); err != nil {
+		t.Fatal(err)
+	}
+	if stagedGame.PendingChoice == nil || stagedGame.Phase == "complete" {
+		t.Fatalf("Champion Fire Breath should wait for its staged choice: pending=%+v phase=%q", stagedGame.PendingChoice, stagedGame.Phase)
+	}
+	if _, err := engine.ApplyAction(stagedGame, ActionRequest{PlayerID: 1, UnitID: "u1", Type: ActionResolveChoice, Choice: "unit"}); err != nil {
+		t.Fatal(err)
+	}
+	if stagedGame.Phase != "complete" || stagedGame.WinnerPlayerID != 1 {
+		t.Fatalf("staged Fire Breath did not complete the game: phase=%q winner=%d", stagedGame.Phase, stagedGame.WinnerPlayerID)
+	}
+}
+
+func TestFireBreathIndirectTargetsAndArtilleryMoveShootRules(t *testing.T) {
+	engine := NewEngine(23)
+	indirect := shootingTestGameWithBlocker(t, []string{"Fire Breath", "Indirect Fire"})
+	baseTarget, _ := shootingTargetNumber(indirect, indirect.Units[0], indirect.Units[2], indirect.CurrentActivation)
+	if !containsString(LegalActions(indirect), ActionFireBreath) {
+		t.Fatalf("indirect Fire Breath target should make the action legal: %v", LegalActions(indirect))
+	}
+	var fireDetail *LegalAction
+	for _, detail := range LegalActionDetails(indirect) {
+		if detail.Type == ActionFireBreath {
+			copy := detail
+			fireDetail = &copy
+			break
+		}
+	}
+	if fireDetail == nil || len(fireDetail.Targets) != 1 || fireDetail.Targets[0].UnitID != "u2" ||
+		!fireDetail.Targets[0].CanUseIndirect || !fireDetail.Targets[0].LOS.Indirect || len(fireDetail.Targets[0].SpotterUnitIDs) == 0 {
+		t.Fatalf("Fire Breath legal target lacks direct/indirect structure: %+v", fireDetail)
+	}
+	rec, err := engine.ApplyAction(indirect, ActionRequest{PlayerID: 1, UnitID: "u1", Type: ActionFireBreath, TargetUnitID: "u2", UseIndirect: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fire := rec.Result.(map[string]any)["fireBreath"].(ShootResult)
+	if !fire.UsedIndirect || !fire.LOS.Indirect || fire.DiceCount != 5 || fire.TargetNumber != baseTarget+1 || !hasCombatModifier(fire.Modifiers, "indirect fire") {
+		t.Fatalf("indirect Fire Breath result = %+v, want five dice and +1 TN", fire)
+	}
+
+	artilleryFire := shootingTestGame(t,
+		UnitSetup{BaseWidthMM: 100, BaseDepthMM: 50, Count: 1, Stats: UnitStats{A: 2, D: 8, H: 4}, Special: []string{"Artillery", "Fire Breath"}},
+		UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Stats: UnitStats{A: 1, D: 8, H: 20}},
+	)
+	artilleryFire.CurrentActivation.MovesTaken = 1
+	if containsString(LegalActions(artilleryFire), ActionFireBreath) {
+		t.Fatal("Artillery exposed Fire Breath after moving")
+	}
+	if _, err := engine.ApplyAction(artilleryFire, ActionRequest{PlayerID: 1, UnitID: "u1", Type: ActionFireBreath, TargetUnitID: "u2"}); err == nil {
+		t.Fatal("Artillery used Fire Breath after moving")
+	}
+
+	artilleryPoison := shootingTestGame(t,
+		UnitSetup{BaseWidthMM: 100, BaseDepthMM: 50, Count: 1, Stats: UnitStats{A: 1, D: 8, H: 4}, Special: []string{"Artillery", "Poisonous Breath"}},
+		UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Stats: UnitStats{A: 1, D: 8, F: 2, H: 20}},
+	)
+	artilleryPoison.CurrentActivation.MovesTaken = 1
+	if _, err := engine.ApplyAction(artilleryPoison, ActionRequest{PlayerID: 1, UnitID: "u1", Type: ActionPoisonousBreath, TargetUnitID: "u2"}); err != nil {
+		t.Fatalf("Artillery restriction must not be invented for Poisonous Breath: %v", err)
+	}
+	if !containsString(LegalActions(artilleryPoison), ActionMove) {
+		t.Fatalf("Artillery should still be able to move after Poisonous Breath: %v", LegalActions(artilleryPoison))
+	}
+}
+
+func TestShootingShieldingUsesGeometricRearFacing(t *testing.T) {
+	engine := NewEngine(24)
+	direct := shootingTestGame(t,
+		UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Stats: UnitStats{A: 1, D: 8, CD: 2, H: 1}, Equipment: []string{"Bow"}},
+		UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, MaxHealth: 10, CurrentHealth: 10, CurrentHealthSet: true, Stats: UnitStats{A: 1, D: 20, H: 10}, Special: []string{"Shielding (2)"}},
+	)
+	direct.Units[1].FacingDeg = 0
+	detail, err := legalShootTarget(direct, direct.Units[0], direct.Units[1], direct.CurrentActivation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.LOS.TargetFacing != "single" || shootingTargetFacing(direct.Units[0], direct.Units[1]) != CombatFaceRear {
+		t.Fatalf("test geometry did not produce a unit-of-one rear attack: %+v", detail.LOS)
+	}
+	if availableShootingShielding(direct.Units[0], direct.Units[1], detail) != 0 {
+		t.Fatal("unit-of-one rear attack incorrectly allowed Shielding")
+	}
+	rec, err := engine.ApplyAction(direct, ActionRequest{PlayerID: 1, UnitID: "u1", Type: ActionShoot, TargetUnitID: "u2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if direct.PendingChoice != nil || rec.Result.(map[string]any)["shooting"].(ShootResult).ShieldingLevel != 0 {
+		t.Fatalf("rear shooting should resolve without a Shielding choice: pending=%+v", direct.PendingChoice)
+	}
+
+	indirect := shootingTestGameWithBlocker(t, []string{"Indirect Fire"})
+	indirect.Units[0].Stats.CD = 2
+	indirect.Units[2].Special = []string{"Shielding (2)"}
+	indirect.Units[2].FacingDeg = 0
+	rec, err = engine.ApplyAction(indirect, ActionRequest{PlayerID: 1, UnitID: "u1", Type: ActionShoot, TargetUnitID: "u2", UseIndirect: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shot := rec.Result.(map[string]any)["shooting"].(ShootResult)
+	if indirect.PendingChoice != nil || !shot.LOS.Indirect || shootingTargetFacing(indirect.Units[0], indirect.Units[2]) != CombatFaceRear {
+		t.Fatalf("indirect rear attack incorrectly staged Shielding: shot=%+v pending=%+v", shot, indirect.PendingChoice)
+	}
+}
+
+func TestStagedCombatResumesEveryEngagementAndSnapshot(t *testing.T) {
+	engine := NewEngine(25)
+	active := formationUnit("active", 1, 100, 100, 0, 1)
+	active.Stats = UnitStats{A: 0, D: 30, CD: 2, H: 20}
+	active.LastActivatedRound = 1
+	setMiniHealth(&active, 20)
+	first := formationUnit("first", 2, 100, 75, 180, 1)
+	first.Stats = UnitStats{A: 0, D: 30, CD: 2, H: 20}
+	first.Special = []string{"Shielding (1)"}
+	setMiniHealth(&first, 20)
+	second := formationUnit("second", 2, 125, 100, 270, 1)
+	second.Stats = UnitStats{A: 0, D: 30, CD: 2, H: 20}
+	setMiniHealth(&second, 20)
+	engagements := []CombatEngagement{
+		{ID: "first-combat", AttackerUnitID: "active", DefenderUnitID: "first", DefenderFace: CombatFaceFront, Round: 1, CreatedActionIndex: 0, Active: true},
+		{ID: "second-combat", AttackerUnitID: "active", DefenderUnitID: "second", DefenderFace: CombatFaceFront, Round: 1, CreatedActionIndex: -1, Active: true},
+	}
+	g := &Game{
+		Round: 1, FirstPlayer: 1, ActivePlayer: 1, Phase: "activated", RandomSeed: 25, Battlemap: Battlemaps()[0],
+		Units: []Unit{active, first, second}, Engagements: engagements,
+		CurrentActivation: &Activation{UnitID: "active", PlayerID: 1, Success: true, ActionsRemaining: 1},
+	}
+	initial := engine.resolveCombatsForUnit(g, "active", 0)
+	if len(initial) != 1 || g.PendingChoice == nil || g.PendingChoice.Kind != "shielding_combat" {
+		t.Fatalf("first engagement was not staged before the remaining one: results=%+v pending=%+v", initial, g.PendingChoice)
+	}
+	snapshot, err := Snapshot(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay, err := Restore(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, err := engine.ApplyAction(g, ActionRequest{PlayerID: 2, UnitID: "first", Type: ActionResolveChoice, Choice: "shield:1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := engine.ApplyAction(replay, ActionRequest{PlayerID: 2, UnitID: "first", Type: ActionResolveChoice, Choice: "shield:1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveRounds := live.Result.(map[string]any)["combatRounds"].([]CombatRoundResult)
+	replayedRounds := replayed.Result.(map[string]any)["combatRounds"].([]CombatRoundResult)
+	if len(liveRounds) != 1 || liveRounds[0].EngagementID != "second-combat" || len(replayedRounds) != 1 ||
+		replayedRounds[0].EngagementID != "second-combat" || g.Engagements[0].Active || g.Engagements[1].Active {
+		t.Fatalf("remaining combat was not preserved/resolved: live=%+v replay=%+v engagements=%+v", liveRounds, replayedRounds, g.Engagements)
+	}
+	if len(live.Messages) < 3 || g.CurrentActivation != nil {
+		t.Fatalf("combat messages or one-action settlement were lost: messages=%v activation=%+v", live.Messages, g.CurrentActivation)
+	}
+	if g.RandomRollIndex != replay.RandomRollIndex || liveRounds[0].Attacker.Rolls[0] != replayedRounds[0].Attacker.Rolls[0] {
+		t.Fatalf("snapshot continuation diverged: live cursor=%d replay cursor=%d", g.RandomRollIndex, replay.RandomRollIndex)
+	}
+}
+
+func TestStagedActivationCombatOffersPrimaryCommandOnce(t *testing.T) {
+	engine := NewEngine(26)
+	root := formationUnit("root", 1, 100, 100, 0, 1)
+	root.Stats = UnitStats{A: 0, D: 30, CD: 2, H: 20}
+	root.Minis[0].Special = []string{"Command (1)"}
+	root.Minis[0].Stats.Pts = 100
+	root.LastActivatedRound = 1
+	setMiniHealth(&root, 20)
+	friend := formationUnit("friend", 1, 140, 100, 0, 1)
+	friend.Stats = UnitStats{A: 5, D: 8, H: 2}
+	setMiniHealth(&friend, 2)
+	enemy := formationUnit("enemy", 2, 100, 75, 180, 1)
+	enemy.Stats = UnitStats{A: 0, D: 30, CD: 2, H: 20}
+	enemy.Special = []string{"Shielding (1)"}
+	setMiniHealth(&enemy, 20)
+	engagement := CombatEngagement{
+		ID: "command-combat", AttackerUnitID: "root", DefenderUnitID: "enemy", DefenderFace: CombatFaceFront,
+		Round: 1, CreatedActionIndex: -1, Active: true,
+	}
+	g := &Game{
+		Round: 1, FirstPlayer: 1, ActivePlayer: 1, Phase: "activated", RandomSeed: 26, Battlemap: Battlemaps()[0],
+		Units: []Unit{root, friend, enemy}, Engagements: []CombatEngagement{engagement},
+		CurrentActivation: &Activation{UnitID: "root", PlayerID: 1, Success: true, ActionsRemaining: 2},
+	}
+	engine.resolveCombatsForUnit(g, "root", 0)
+	rec, err := engine.ApplyAction(g, ActionRequest{PlayerID: 2, UnitID: "enemy", Type: ActionResolveChoice, Choice: "shield:1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.PendingChoice == nil || g.PendingChoice.Kind != "command_activation" || g.CommandChain == nil ||
+		len(g.CommandChain.ActivatedUnitIDs) != 1 || g.CommandChain.ActivatedUnitIDs[0] != "root" {
+		t.Fatalf("primary Command was not offered exactly once after staged combat: pending=%+v chain=%+v", g.PendingChoice, g.CommandChain)
+	}
+	result := rec.Result.(map[string]any)
+	if result["pendingChoice"] != g.PendingChoice {
+		t.Fatalf("Command offer was not preserved in the staged result: %+v", result)
+	}
+	commandMessages := 0
+	for _, message := range rec.Messages {
+		if message == "Command may activate a nearby friendly unit." {
+			commandMessages++
+		}
+	}
+	if commandMessages != 1 {
+		t.Fatalf("Command offer message count = %d, want 1: %v", commandMessages, rec.Messages)
+	}
+}
+
+func TestCombatWinnerChoiceResumesRemainingEngagements(t *testing.T) {
+	engine := NewEngine(27)
+	active := formationUnit("active", 1, 100, 100, 0, 1)
+	active.Stats = UnitStats{A: 0, D: 30, CD: 2, H: 20}
+	active.LastActivatedRound = 1
+	setMiniHealth(&active, 20)
+	first := formationUnit("first", 2, 100, 75, 180, 1)
+	first.Stats = UnitStats{A: 0, D: 30, CD: 2, H: 20}
+	setMiniHealth(&first, 20)
+	second := formationUnit("second", 2, 125, 100, 270, 1)
+	second.Stats = UnitStats{A: 0, D: 30, CD: 2, H: 20}
+	setMiniHealth(&second, 20)
+	firstEngagement := CombatEngagement{
+		ID: "winner-choice", AttackerUnitID: "active", DefenderUnitID: "first", DefenderFace: CombatFaceFront,
+		Round: 1, CreatedActionIndex: -1, Active: true,
+	}
+	secondEngagement := CombatEngagement{
+		ID: "after-choice", AttackerUnitID: "active", DefenderUnitID: "second", DefenderFace: CombatFaceFront,
+		Round: 1, CreatedActionIndex: -1, Active: true,
+	}
+	g := &Game{
+		Round: 1, FirstPlayer: 1, ActivePlayer: 1, Phase: "pending_combat_choice", RandomSeed: 27, Battlemap: Battlemaps()[0],
+		Units: []Unit{active, first, second}, Engagements: []CombatEngagement{firstEngagement, secondEngagement},
+		PendingCombatChoice: createPendingCombatChoice(firstEngagement, active, first, 0),
+		CurrentActivation:   &Activation{UnitID: "active", PlayerID: 1, Success: true, ActionsRemaining: 2},
+		ActionHistory:       []ActionRecord{{Index: 0, Round: 1, Type: ActionActivate, PlayerID: 1, UnitID: "active"}},
+	}
+	rec, err := engine.ApplyAction(g, ActionRequest{PlayerID: 1, UnitID: "active", Type: ActionCombatPushback, CombatChoice: CombatChoiceDecline})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rounds := rec.Result.(map[string]any)["combatRounds"].([]CombatRoundResult)
+	if len(rounds) != 1 || rounds[0].EngagementID != "after-choice" || g.Engagements[0].Active || g.Engagements[1].Active {
+		t.Fatalf("combat winner choice did not resume remaining engagement: rounds=%+v engagements=%+v", rounds, g.Engagements)
+	}
+	if len(rec.Messages) < 2 || g.PendingCombatChoice != nil || g.CurrentActivation == nil || g.Phase != "activated" {
+		t.Fatalf("remaining combat feedback or activation settlement was lost: messages=%v game=%+v", rec.Messages, g)
+	}
 }

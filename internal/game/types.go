@@ -3,14 +3,20 @@ package game
 import "time"
 
 const (
-	ActionActivate       = "activate"
-	ActionPlace          = "place"
-	ActionMove           = "move"
-	ActionPivot          = "pivot"
-	ActionAboutFace      = "about_face"
-	ActionShoot          = "shoot"
-	ActionSkip           = "skip"
-	ActionCombatPushback = "combat_pushback"
+	ActionActivate        = "activate"
+	ActionPlace           = "place"
+	ActionMove            = "move"
+	ActionPivot           = "pivot"
+	ActionAboutFace       = "about_face"
+	ActionShoot           = "shoot"
+	ActionSkip            = "skip"
+	ActionCombatPushback  = "combat_pushback"
+	ActionResolveChoice   = "resolve_choice"
+	ActionDiscorporate    = "discorporate"
+	ActionFireBreath      = "fire_breath"
+	ActionPoisonousBreath = "poisonous_breath"
+
+	ChoiceDecline = "decline"
 
 	CombatChoicePushback150 = "pushback_150"
 	CombatChoiceWithdraw25  = "withdraw_25"
@@ -31,6 +37,7 @@ const (
 	DefaultMiniHealth   = 1
 
 	TerrainRough            = "rough"
+	TerrainWater            = "water"
 	TerrainImpassable       = "impassable"
 	TerrainPath             = "path"
 	TerrainPassableObstacle = "passable_obstacle"
@@ -55,12 +62,31 @@ type Setup struct {
 }
 
 type UnitSetup struct {
-	BaseWidthMM      int       `json:"baseWidthMm"`
-	BaseDepthMM      int       `json:"baseDepthMm"`
-	Count            int       `json:"count"`
+	BaseWidthMM      int         `json:"baseWidthMm"`
+	BaseDepthMM      int         `json:"baseDepthMm"`
+	Count            int         `json:"count"`
+	Name             string      `json:"name,omitempty"`
+	CatalogUnitID    string      `json:"catalogUnitId,omitempty"`
+	Nation           string      `json:"nation,omitempty"`
+	Race             string      `json:"race,omitempty"`
+	ArmyID           string      `json:"armyId,omitempty"`
+	ArmyUnitID       string      `json:"armyUnitId,omitempty"`
+	MaxHealth        int         `json:"maxHealth,omitempty"`
+	CurrentHealth    int         `json:"currentHealth,omitempty"`
+	CurrentHealthSet bool        `json:"-"`
+	Stats            UnitStats   `json:"stats,omitempty"`
+	Special          []string    `json:"special,omitempty"`
+	Equipment        []string    `json:"equipment,omitempty"`
+	Attachments      []MiniSetup `json:"attachments,omitempty"`
+}
+
+// MiniSetup is the complete profile of one character attached to a parent unit.
+// Attachments are additional figures; UnitSetup.Count remains the ordinary rank count.
+type MiniSetup struct {
 	Name             string    `json:"name,omitempty"`
 	CatalogUnitID    string    `json:"catalogUnitId,omitempty"`
-	ArmyID           string    `json:"armyId,omitempty"`
+	Nation           string    `json:"nation,omitempty"`
+	Race             string    `json:"race,omitempty"`
 	ArmyUnitID       string    `json:"armyUnitId,omitempty"`
 	MaxHealth        int       `json:"maxHealth,omitempty"`
 	CurrentHealth    int       `json:"currentHealth,omitempty"`
@@ -100,6 +126,9 @@ type Game struct {
 	Battlemap           Battlemap            `json:"battlemap"`
 	Engagements         []CombatEngagement   `json:"engagements,omitempty"`
 	PendingCombatChoice *PendingCombatChoice `json:"pendingCombatChoice,omitempty"`
+	PendingChoice       *PendingChoice       `json:"pendingChoice,omitempty"`
+	CommandChain        *CommandChain        `json:"commandChain,omitempty"`
+	StagedResolution    *StagedResolution    `json:"stagedResolution,omitempty"`
 }
 
 type Battlemap struct {
@@ -123,43 +152,67 @@ type TerrainZone struct {
 }
 
 type Unit struct {
-	ID               string    `json:"id"`
-	PlayerID         int       `json:"playerId"`
-	Name             string    `json:"name"`
-	CatalogUnitID    string    `json:"catalogUnitId,omitempty"`
-	ArmyID           string    `json:"armyId,omitempty"`
-	ArmyUnitID       string    `json:"armyUnitId,omitempty"`
-	MaxHealth        int       `json:"maxHealth,omitempty"`
-	CurrentHealth    int       `json:"currentHealth,omitempty"`
-	CurrentHealthSet bool      `json:"-"`
-	Stats            UnitStats `json:"stats,omitempty"`
-	Special          []string  `json:"special,omitempty"`
-	Equipment        []string  `json:"equipment,omitempty"`
-	Base             BaseSize  `json:"base"`
-	ActivationNumber int       `json:"activationNumber"`
-	MovementLimitMM  int       `json:"movementLimitMm"`
-	X                float64   `json:"x"`
-	Y                float64   `json:"y"`
-	FacingDeg        int       `json:"facingDeg"`
-	Placed           bool      `json:"placed"`
-	Disordered       bool      `json:"disordered,omitempty"`
-	Broken           bool      `json:"broken,omitempty"`
-	Minis            []Mini    `json:"minis"`
+	ID                 string      `json:"id"`
+	PlayerID           int         `json:"playerId"`
+	Name               string      `json:"name"`
+	CatalogUnitID      string      `json:"catalogUnitId,omitempty"`
+	Nation             string      `json:"nation,omitempty"`
+	Race               string      `json:"race,omitempty"`
+	ArmyID             string      `json:"armyId,omitempty"`
+	ArmyUnitID         string      `json:"armyUnitId,omitempty"`
+	MaxHealth          int         `json:"maxHealth,omitempty"`
+	CurrentHealth      int         `json:"currentHealth,omitempty"`
+	CurrentHealthSet   bool        `json:"-"`
+	Stats              UnitStats   `json:"stats,omitempty"`
+	Special            []string    `json:"special,omitempty"`
+	Equipment          []string    `json:"equipment,omitempty"`
+	Base               BaseSize    `json:"base"`
+	ActivationNumber   int         `json:"activationNumber"`
+	MovementLimitMM    int         `json:"movementLimitMm"`
+	X                  float64     `json:"x"`
+	Y                  float64     `json:"y"`
+	FacingDeg          int         `json:"facingDeg"`
+	Placed             bool        `json:"placed"`
+	Disordered         bool        `json:"disordered,omitempty"`
+	LastActivatedRound int         `json:"lastActivatedRound,omitempty"`
+	Broken             bool        `json:"broken,omitempty"`
+	OfficerDeaths      int         `json:"officerDeaths,omitempty"`
+	Tags               []StatusTag `json:"tags,omitempty"`
+	Minis              []Mini      `json:"minis"`
 }
 
 type Mini struct {
-	Key             string  `json:"key"`
-	UnitID          string  `json:"unitId"`
-	Index           int     `json:"index"`
-	Rank            int     `json:"rank"`
-	File            int     `json:"file"`
-	RelX            float64 `json:"relX"`
-	RelY            float64 `json:"relY"`
-	WidthMM         int     `json:"widthMm"`
-	DepthMM         int     `json:"depthMm"`
-	IsOfficer       bool    `json:"isOfficer"`
-	HealthRemaining int     `json:"healthRemaining,omitempty"`
-	Removed         bool    `json:"removed,omitempty"`
+	Key                string      `json:"key"`
+	UnitID             string      `json:"unitId"`
+	Index              int         `json:"index"`
+	Rank               int         `json:"rank"`
+	File               int         `json:"file"`
+	RelX               float64     `json:"relX"`
+	RelY               float64     `json:"relY"`
+	WidthMM            int         `json:"widthMm"`
+	DepthMM            int         `json:"depthMm"`
+	IsOfficer          bool        `json:"isOfficer"`
+	IsTemporaryOfficer bool        `json:"isTemporaryOfficer,omitempty"`
+	IsAttachment       bool        `json:"isAttachment,omitempty"`
+	Name               string      `json:"name,omitempty"`
+	CatalogUnitID      string      `json:"catalogUnitId,omitempty"`
+	Nation             string      `json:"nation,omitempty"`
+	Race               string      `json:"race,omitempty"`
+	ArmyUnitID         string      `json:"armyUnitId,omitempty"`
+	MaxHealth          int         `json:"maxHealth,omitempty"`
+	Stats              UnitStats   `json:"stats,omitempty"`
+	Special            []string    `json:"special,omitempty"`
+	Equipment          []string    `json:"equipment,omitempty"`
+	Tags               []StatusTag `json:"tags,omitempty"`
+	HealthRemaining    int         `json:"healthRemaining,omitempty"`
+	Removed            bool        `json:"removed,omitempty"`
+}
+
+type StatusTag struct {
+	Name         string `json:"name"`
+	ExpiresRound int    `json:"expiresRound,omitempty"`
+	SourceUnitID string `json:"sourceUnitId,omitempty"`
+	Value        int    `json:"value,omitempty"`
 }
 
 type CombatEngagement struct {
@@ -187,6 +240,46 @@ type PendingCombatChoice struct {
 	SourceActionIndex int      `json:"sourceActionIndex"`
 }
 
+// PendingChoice is a JSON-visible decision that blocks unrelated actions until resolved.
+type PendingChoice struct {
+	Kind     string         `json:"kind"`
+	PlayerID int            `json:"playerId"`
+	UnitID   string         `json:"unitId,omitempty"`
+	Prompt   string         `json:"prompt"`
+	Options  []ChoiceOption `json:"options"`
+}
+
+type ChoiceOption struct {
+	ID            string `json:"id"`
+	Label         string `json:"label"`
+	TargetUnitID  string `json:"targetUnitId,omitempty"`
+	TargetMiniKey string `json:"targetMiniKey,omitempty"`
+	DieIndex      *int   `json:"dieIndex,omitempty"`
+	Value         *int   `json:"value,omitempty"`
+}
+
+type CommandChain struct {
+	RootUnitID           string       `json:"rootUnitId"`
+	CommanderMiniKey     string       `json:"commanderMiniKey,omitempty"`
+	Remaining            int          `json:"remaining"`
+	ActivatedUnitIDs     []string     `json:"activatedUnitIds"`
+	SuspendedActivations []Activation `json:"suspendedActivations,omitempty"`
+}
+
+// StagedResolution preserves every rolled-but-not-applied attack across explicit choices and rewind.
+type StagedResolution struct {
+	Kind             string             `json:"kind"`
+	Stage            string             `json:"stage"`
+	Request          ActionRequest      `json:"request"`
+	ActionIndex      int                `json:"actionIndex"`
+	ActiveUnitID     string             `json:"activeUnitId,omitempty"`
+	Engagement       *CombatEngagement  `json:"engagement,omitempty"`
+	Shoot            *ShootResult       `json:"shoot,omitempty"`
+	Combat           *CombatRoundResult `json:"combat,omitempty"`
+	ShieldingLevel   int                `json:"shieldingLevel,omitempty"`
+	WildChargeUnitID string             `json:"wildChargeUnitId,omitempty"`
+}
+
 type CombatRoundResult struct {
 	EngagementID  string               `json:"engagementId"`
 	Attacker      CombatSideResult     `json:"attacker"`
@@ -200,14 +293,27 @@ type CombatRoundResult struct {
 }
 
 type CombatSideResult struct {
-	UnitID       string           `json:"unitId"`
-	PlayerID     int              `json:"playerId"`
-	ContactFace  string           `json:"contactFace"`
-	DiceCount    int              `json:"diceCount"`
-	TargetNumber int              `json:"targetNumber"`
-	Modifiers    []CombatModifier `json:"modifiers"`
-	Rolls        []int            `json:"rolls"`
-	Hits         int              `json:"hits"`
+	UnitID                 string           `json:"unitId"`
+	PlayerID               int              `json:"playerId"`
+	ContactFace            string           `json:"contactFace"`
+	DiceCount              int              `json:"diceCount"`
+	TargetNumber           int              `json:"targetNumber"`
+	Modifiers              []CombatModifier `json:"modifiers"`
+	Rolls                  []int            `json:"rolls"`
+	Dice                   []AnnotatedDie   `json:"dice"`
+	ShieldingDiceLost      int              `json:"shieldingDiceLost,omitempty"`
+	ChampionChoiceResolved bool             `json:"championChoiceResolved,omitempty"`
+	ChampionTargetOfficer  bool             `json:"championTargetOfficer,omitempty"`
+	ChampionDieIndex       *int             `json:"championDieIndex,omitempty"`
+	Hits                   int              `json:"hits"`
+}
+
+type AnnotatedDie struct {
+	Index        int    `json:"index"`
+	Value        int    `json:"value"`
+	Kind         string `json:"kind"`
+	Hits         int    `json:"hits"`
+	RerolledFrom *int   `json:"rerolledFrom,omitempty"`
 }
 
 type CombatModifier struct {
@@ -225,20 +331,25 @@ type MoveResult struct {
 }
 
 type ShootResult struct {
-	TargetUnitID  string             `json:"targetUnitId"`
-	Weapon        string             `json:"weapon"`
-	RangeMM       float64            `json:"rangeMm"`
-	RangeLimitMM  float64            `json:"rangeLimitMm"`
-	LOS           LineOfSightResult  `json:"los"`
-	DiceCount     int                `json:"diceCount"`
-	TargetNumber  int                `json:"targetNumber"`
-	Modifiers     []CombatModifier   `json:"modifiers"`
-	Rolls         []int              `json:"rolls"`
-	Hits          int                `json:"hits"`
-	Casualties    []CasualtyResult   `json:"casualties,omitempty"`
-	MoraleTests   []MoraleTestResult `json:"moraleTests,omitempty"`
-	BrokenUnits   []string           `json:"brokenUnits,omitempty"`
-	TargetRemoved bool               `json:"targetRemoved,omitempty"`
+	TargetUnitID     string             `json:"targetUnitId"`
+	Weapon           string             `json:"weapon"`
+	RangeMM          float64            `json:"rangeMm"`
+	RangeLimitMM     float64            `json:"rangeLimitMm"`
+	LOS              LineOfSightResult  `json:"los"`
+	UsedIndirect     bool               `json:"usedIndirect,omitempty"`
+	ShieldingLevel   int                `json:"shieldingLevel,omitempty"`
+	DiceCount        int                `json:"diceCount"`
+	TargetNumber     int                `json:"targetNumber"`
+	Modifiers        []CombatModifier   `json:"modifiers"`
+	Rolls            []int              `json:"rolls"`
+	Dice             []AnnotatedDie     `json:"dice"`
+	ChampionDieIndex *int               `json:"championDieIndex,omitempty"`
+	Hits             int                `json:"hits"`
+	Casualties       []CasualtyResult   `json:"casualties,omitempty"`
+	MoraleTests      []MoraleTestResult `json:"moraleTests,omitempty"`
+	BrokenUnits      []string           `json:"brokenUnits,omitempty"`
+	TargetRemoved    bool               `json:"targetRemoved,omitempty"`
+	TagsApplied      []StatusTag        `json:"tagsApplied,omitempty"`
 }
 
 type LineOfSightResult struct {
@@ -252,27 +363,46 @@ type LineOfSightResult struct {
 }
 
 type LegalAction struct {
-	Type    string        `json:"type"`
-	Targets []ShootTarget `json:"targets,omitempty"`
+	Type               string         `json:"type"`
+	Targets            []ShootTarget  `json:"targets,omitempty"`
+	ActionTargets      []ActionTarget `json:"actionTargets,omitempty"`
+	RequiresPosition   bool           `json:"requiresPosition,omitempty"`
+	MaxDistanceMM      float64        `json:"maxDistanceMm,omitempty"`
+	MinEnemyDistanceMM float64        `json:"minEnemyDistanceMm,omitempty"`
+}
+
+// ActionTarget describes a target accepted by a targeted action.
+type ActionTarget struct {
+	UnitID       string             `json:"unitId,omitempty"`
+	MiniKey      string             `json:"miniKey,omitempty"`
+	Center       Position           `json:"center,omitempty"`
+	RangeMM      float64            `json:"rangeMm,omitempty"`
+	RangeLimitMM float64            `json:"rangeLimitMm,omitempty"`
+	LOS          *LineOfSightResult `json:"los,omitempty"`
 }
 
 type ShootTarget struct {
-	UnitID       string            `json:"unitId"`
-	Weapon       string            `json:"weapon"`
-	RangeMM      float64           `json:"rangeMm"`
-	RangeLimitMM float64           `json:"rangeLimitMm"`
-	LOS          LineOfSightResult `json:"los"`
-	Center       Position          `json:"center"`
+	UnitID          string            `json:"unitId"`
+	Weapon          string            `json:"weapon"`
+	RangeMM         float64           `json:"rangeMm"`
+	RangeLimitMM    float64           `json:"rangeLimitMm"`
+	LOS             LineOfSightResult `json:"los"`
+	Center          Position          `json:"center"`
+	CanUseIndirect  bool              `json:"canUseIndirect,omitempty"`
+	SpotterUnitIDs  []string          `json:"spotterUnitIds,omitempty"`
+	ClosestEligible bool              `json:"closestEligible,omitempty"`
 }
 
 type CasualtyResult struct {
-	UnitID       string `json:"unitId"`
-	MiniKey      string `json:"miniKey"`
-	Damage       int    `json:"damage"`
-	HealthBefore int    `json:"healthBefore"`
-	HealthAfter  int    `json:"healthAfter"`
-	Removed      bool   `json:"removed"`
-	WasOfficer   bool   `json:"wasOfficer"`
+	UnitID                 string `json:"unitId"`
+	MiniKey                string `json:"miniKey"`
+	Damage                 int    `json:"damage"`
+	HealthBefore           int    `json:"healthBefore"`
+	HealthAfter            int    `json:"healthAfter"`
+	Removed                bool   `json:"removed"`
+	WasOfficer             bool   `json:"wasOfficer"`
+	OfficerDied            bool   `json:"officerDied,omitempty"`
+	PromotedOfficerMiniKey string `json:"promotedOfficerMiniKey,omitempty"`
 }
 
 type CombatChoiceResult struct {
@@ -303,14 +433,17 @@ type MoraleTestResult struct {
 }
 
 type Activation struct {
-	UnitID                string `json:"unitId"`
-	PlayerID              int    `json:"playerId"`
-	Success               bool   `json:"success"`
-	LimitedToSimpleAction bool   `json:"limitedToSimpleAction,omitempty"`
-	ActionsRemaining      int    `json:"actionsRemaining"`
-	MovesTaken            int    `json:"movesTaken"`
-	ShotsTaken            int    `json:"shotsTaken"`
-	Roll                  []int  `json:"roll"`
+	UnitID                string   `json:"unitId"`
+	PlayerID              int      `json:"playerId"`
+	Success               bool     `json:"success"`
+	LimitedToSimpleAction bool     `json:"limitedToSimpleAction,omitempty"`
+	ActionsRemaining      int      `json:"actionsRemaining"`
+	MovesTaken            int      `json:"movesTaken"`
+	ShotsTaken            int      `json:"shotsTaken"`
+	Roll                  []int    `json:"roll"`
+	TargetNumber          int      `json:"targetNumber,omitempty"`
+	UsedSpecialAbilities  []string `json:"usedSpecialAbilities,omitempty"`
+	IsCommandFollowUp     bool     `json:"isCommandFollowUp,omitempty"`
 }
 
 type ActionRecord struct {
@@ -373,15 +506,22 @@ type PlacementRequest struct {
 }
 
 type ActionRequest struct {
-	PlayerID     int     `json:"playerId"`
-	UnitID       string  `json:"unitId"`
-	Type         string  `json:"type"`
-	Direction    string  `json:"direction,omitempty"`
-	DistanceMM   float64 `json:"distanceMm,omitempty"`
-	FacingDeg    int     `json:"facingDeg,omitempty"`
-	AnchorKey    string  `json:"anchorKey,omitempty"`
-	CombatChoice string  `json:"combatChoice,omitempty"`
-	TargetUnitID string  `json:"targetUnitId,omitempty"`
+	PlayerID       int     `json:"playerId"`
+	UnitID         string  `json:"unitId"`
+	Type           string  `json:"type"`
+	Direction      string  `json:"direction,omitempty"`
+	DistanceMM     float64 `json:"distanceMm,omitempty"`
+	FacingDeg      int     `json:"facingDeg,omitempty"`
+	AnchorKey      string  `json:"anchorKey,omitempty"`
+	CombatChoice   string  `json:"combatChoice,omitempty"`
+	Choice         string  `json:"choice,omitempty"`
+	TargetUnitID   string  `json:"targetUnitId,omitempty"`
+	TargetMiniKey  string  `json:"targetMiniKey,omitempty"`
+	X              float64 `json:"x,omitempty"`
+	Y              float64 `json:"y,omitempty"`
+	UseIndirect    bool    `json:"useIndirect,omitempty"`
+	ShieldingLevel *int    `json:"shieldingLevel,omitempty"`
+	DieIndex       *int    `json:"dieIndex,omitempty"`
 }
 
 type RewindRequest struct {

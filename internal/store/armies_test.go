@@ -1,8 +1,13 @@
 package store
 
 import (
+	"errors"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
+
+	"miniswar/internal/game"
 )
 
 func TestCatalogImportAndFilters(t *testing.T) {
@@ -35,6 +40,42 @@ func TestCatalogImportAndFilters(t *testing.T) {
 	}
 	if dwarves[0].UnitName != "Barghest" {
 		t.Fatalf("catalog not sorted by name, first = %q", dwarves[0].UnitName)
+	}
+}
+
+func TestCatalogRaceDefaultsAndExplicitOverrides(t *testing.T) {
+	st := openTestStore(t)
+	if got := catalogUnitNamed(t, st, "Dwarf", "Dwarf Warrior"); got.Race != "Dwarf" {
+		t.Fatalf("default race = %q, want nation %q", got.Race, got.Nation)
+	}
+	for _, want := range []struct {
+		nation string
+		name   string
+		race   string
+	}{
+		{"Dwarf", "Indrik", "Indrik"},
+		{"Dwarf", "Eachy", "Eachy"},
+		{"Dwarf", "Barghest", "Barghest"},
+		{"Human", "Ogre", "Ogre"},
+		{"Human", "Ogre Linebreaker", "Ogre"},
+		{"Human", "Buggane", "Buggane"},
+		{"Human", "Giant", "Giant"},
+		{"Elf", "Lindwurm", "Lindwurm"},
+		{"Elf", "Giant Spider", "Giant Spider"},
+		{"Elf", "Wulver", "Wulver"},
+		{"Orc", "Wolf", "Wolf"},
+		{"Orc", "Goblin Wolf Rider", "Goblin"},
+		{"Orc", "Goblin Wolf Rider Scout", "Goblin"},
+		{"Orc", "Goblin Light Catapult", "Goblin"},
+		{"Orc", "Troll", "Troll"},
+		{"Orc", "Knucker", "Knucker"},
+		{"Unaligned", "Gargoyle", "Gargoyle"},
+		{"Unaligned", "Bodach", "Bodach"},
+	} {
+		got := catalogUnitNamed(t, st, want.nation, want.name)
+		if got.Nation != want.nation || got.Race != want.race {
+			t.Errorf("%s catalog identity = nation %q race %q, want nation %q race %q", want.name, got.Nation, got.Race, want.nation, want.race)
+		}
 	}
 }
 
@@ -170,6 +211,414 @@ func TestDefaultMiniCountUsesOneRank(t *testing.T) {
 	}
 	if tpl.TotalPoints != infantry.Pts*7 {
 		t.Fatalf("updated template points = %d, want %d", tpl.TotalPoints, infantry.Pts*7)
+	}
+}
+
+func TestAttachmentsPersistRemapAndComposeGameSetup(t *testing.T) {
+	st := openTestStore(t)
+	parentCatalog := catalogUnitNamed(t, st, "Dwarf", "Dwarf Warrior")
+	championCatalog := catalogUnitNamed(t, st, "Dwarf", "Dwarf Champion")
+
+	template, err := st.CreateArmyTemplate("Attached Patrol", 300)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template, err = st.AddTemplateUnit(template.ID, parentCatalog.ID, "Stone Guard", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	templateParentID := template.Units[0].ID
+	template, err = st.AddTemplateUnitAttached(template.ID, championCatalog.ID, "Thane", 1, &templateParentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := template.Units[1].AttachedToUnitID; got == nil || *got != templateParentID {
+		t.Fatalf("template attachment parent = %#v, want %q", got, templateParentID)
+	}
+	if want := parentCatalog.Pts*4 + championCatalog.Pts; template.TotalPoints != want {
+		t.Fatalf("template points = %d, want parent plus attachment %d", template.TotalPoints, want)
+	}
+	reloadedTemplate, err := st.GetArmyTemplate(template.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloadedTemplate.Units[1].AttachedToUnitID; got == nil || *got != templateParentID {
+		t.Fatalf("persisted template attachment parent = %#v, want %q", got, templateParentID)
+	}
+
+	army, err := st.CreateArmyFromTemplate(template.ID, "Campaign Patrol")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parent, attached ArmyUnit
+	for _, line := range army.Units {
+		switch line.CatalogUnitID {
+		case parentCatalog.ID:
+			parent = line
+		case championCatalog.ID:
+			attached = line
+		}
+	}
+	if parent.ID == "" || attached.ID == "" {
+		t.Fatalf("copied army lines = %#v", army.Units)
+	}
+	if attached.AttachedToUnitID == nil || *attached.AttachedToUnitID != parent.ID {
+		t.Fatalf("copied attachment parent = %#v, want remapped army line %q", attached.AttachedToUnitID, parent.ID)
+	}
+	if *attached.AttachedToUnitID == templateParentID {
+		t.Fatal("copied attachment retained template line ID")
+	}
+	if want := parentCatalog.Pts*4 + championCatalog.Pts; army.TotalPoints != want {
+		t.Fatalf("army points = %d, want parent plus attachment %d", army.TotalPoints, want)
+	}
+
+	setups, err := st.ArmyUnitSetups(army.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(setups) != 1 {
+		t.Fatalf("standalone setups = %d, want only parent setup", len(setups))
+	}
+	setup := setups[0]
+	if setup.Count != 4 || setup.Nation != "Dwarf" || setup.Race != "Dwarf" || setup.ArmyUnitID != parent.ID {
+		t.Fatalf("parent setup = %#v", setup)
+	}
+	if len(setup.Attachments) != 1 {
+		t.Fatalf("setup attachments = %#v", setup.Attachments)
+	}
+	mini := setup.Attachments[0]
+	if mini.Name != "Thane" || mini.CatalogUnitID != championCatalog.ID || mini.ArmyUnitID != attached.ID || mini.Nation != "Dwarf" || mini.Race != "Dwarf" {
+		t.Fatalf("attachment profile identity = %#v", mini)
+	}
+	if mini.Stats != (game.UnitStats{A: championCatalog.A, M: championCatalog.M, F: championCatalog.F, S: championCatalog.S, D: championCatalog.D, CD: championCatalog.CD, H: championCatalog.H, Pts: championCatalog.Pts}) {
+		t.Fatalf("attachment stats = %#v", mini.Stats)
+	}
+	if mini.MaxHealth != championCatalog.H || mini.CurrentHealth != championCatalog.H || len(mini.Special) == 0 || len(mini.Equipment) == 0 {
+		t.Fatalf("attachment profile data = %#v", mini)
+	}
+}
+
+func TestAttachmentValidation(t *testing.T) {
+
+	st := openTestStore(t)
+	parentCatalog := catalogUnitNamed(t, st, "Dwarf", "Dwarf Warrior")
+	championCatalog := catalogUnitNamed(t, st, "Dwarf", "Dwarf Champion")
+	foreignChampion := catalogUnitNamed(t, st, "Human", "Human Champion")
+	foreignCommander := catalogUnitNamed(t, st, "Human", "Human Captain")
+
+	template, err := st.CreateArmyTemplate("Validation", 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template, err = st.AddTemplateUnit(template.ID, parentCatalog.ID, "Parent", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentID := template.Units[0].ID
+
+	assertInvalidAttachment(t, func() error {
+		_, err := st.AddTemplateUnitAttached(template.ID, championCatalog.ID, "Lost", 1, new("missing-parent"))
+		return err
+	}, "does not exist in the same roster")
+	assertInvalidAttachment(t, func() error {
+		_, err := st.AddTemplateUnitAttached(template.ID, parentCatalog.ID, "Not a character", 1, &parentID)
+		return err
+	}, "must have Champion or Command")
+	assertInvalidAttachment(t, func() error {
+		_, err := st.AddTemplateUnitAttached(template.ID, foreignChampion.ID, "Wrong race", 1, &parentID)
+		return err
+	}, "has race")
+	assertInvalidAttachment(t, func() error {
+		_, err := st.AddTemplateUnitAttached(template.ID, championCatalog.ID, "Too many", 2, &parentID)
+		return err
+	}, "exactly one figure")
+
+	template, err = st.AddTemplateUnitAttached(template.ID, foreignCommander.ID, "Foreign Commander", 1, &parentID)
+	if err != nil {
+		t.Fatalf("cross-nation commander should be valid: %v", err)
+	}
+	commanderID := template.Units[len(template.Units)-1].ID
+	assertInvalidAttachment(t, func() error {
+		_, err := st.UpdateTemplateUnitAttached(template.ID, commanderID, "Foreign Commander", 1, &commanderID)
+		return err
+	}, "cannot attach to itself")
+	assertInvalidAttachment(t, func() error {
+		_, err := st.AddTemplateUnitAttached(template.ID, championCatalog.ID, "Nested", 1, &commanderID)
+		return err
+	}, "cannot be nested or cyclic")
+	assertInvalidAttachment(t, func() error {
+		_, err := st.DeleteTemplateUnit(template.ID, parentID)
+		return err
+	}, "while")
+	assertInvalidAttachment(t, func() error {
+		_, err := st.UpdateTemplateUnit(template.ID, parentID, "Parent", 20)
+		return err
+	}, "exceeding base maximum")
+
+	reloaded, err := st.GetArmyTemplate(template.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Units[0].MiniCount != 4 {
+		t.Fatalf("failed validation mutated parent count to %d", reloaded.Units[0].MiniCount)
+	}
+
+	army, err := st.CreateArmy("Army Validation", 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	army, err = st.AddArmyUnit(army.ID, parentCatalog.ID, "Army Parent", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	armyParentID := army.Units[0].ID
+	army, err = st.AddArmyUnitAttached(army.ID, championCatalog.ID, "Army Champion", 1, &armyParentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	armyChampionID := army.Units[1].ID
+	assertInvalidAttachment(t, func() error {
+		_, err := st.UpdateArmyUnit(army.ID, armyParentID, "Army Parent", 20, parentCatalog.H)
+		return err
+	}, "exceeding base maximum")
+	assertInvalidAttachment(t, func() error {
+		_, err := st.DeleteArmyUnit(army.ID, armyParentID)
+		return err
+	}, "while")
+	army, err = st.UpdateArmyUnitAttached(army.ID, armyChampionID, "Army Champion", 1, championCatalog.H, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	army, err = st.DeleteArmyUnit(army.ID, armyParentID)
+	if err != nil {
+		t.Fatalf("detached character should allow parent deletion: %v", err)
+	}
+	if len(army.Units) != 1 || army.Units[0].ID != armyChampionID || army.Units[0].AttachedToUnitID != nil {
+		t.Fatalf("detached standalone character = %#v", army.Units)
+	}
+}
+
+func TestAttachmentRaceAndCommandPrecedence(t *testing.T) {
+	st := openTestStore(t)
+	dwarfParent := catalogUnitNamed(t, st, "Dwarf", "Dwarf Warrior")
+	dwarfChampion := catalogUnitNamed(t, st, "Dwarf", "Dwarf Champion")
+	indrik := catalogUnitNamed(t, st, "Dwarf", "Indrik")
+	dualRoleCommander := catalogUnitNamed(t, st, "Human", "Human King")
+	goblinChampion := catalogUnitNamed(t, st, "Goblin", "Goblin Champion")
+	orcGoblinRider := catalogUnitNamed(t, st, "Orc", "Goblin Wolf Rider")
+
+	mixedSpecies, err := st.CreateArmyTemplate("Mixed Species", 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mixedSpecies, err = st.AddTemplateUnit(mixedSpecies.ID, indrik.ID, "Indrik Parent", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	indrikParentID := mixedSpecies.Units[0].ID
+	assertInvalidAttachment(t, func() error {
+		_, err := st.AddTemplateUnitAttached(mixedSpecies.ID, dwarfChampion.ID, "Dwarf Champion", 1, &indrikParentID)
+		return err
+	}, `has race "Dwarf"`)
+
+	sameSpecies, err := st.CreateArmyTemplate("Same Species", 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameSpecies, err = st.AddTemplateUnit(sameSpecies.ID, orcGoblinRider.ID, "Orc Nation Goblins", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goblinParentID := sameSpecies.Units[0].ID
+	if _, err := st.AddTemplateUnitAttached(sameSpecies.ID, goblinChampion.ID, "Goblin Champion", 1, &goblinParentID); err != nil {
+		t.Fatalf("Champion of the same race must attach across nations: %v", err)
+	}
+
+	commandPrecedence, err := st.CreateArmyTemplate("Command Precedence", 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commandPrecedence, err = st.AddTemplateUnit(commandPrecedence.ID, dwarfParent.ID, "Dwarf Parent", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dwarfParentID := commandPrecedence.Units[0].ID
+	commandPrecedence, err = st.AddTemplateUnitAttached(commandPrecedence.ID, dualRoleCommander.ID, "Foreign King", 1, &dwarfParentID)
+	if err != nil {
+		t.Fatalf("dual Command+Champion must use Command cross-race eligibility: %v", err)
+	}
+	if got := commandPrecedence.Units[1].CatalogUnit.Race; got != "Human" {
+		t.Fatalf("dual-role attachment race = %q, want Human", got)
+	}
+}
+
+func TestConcurrentAttachmentGraphMutationsAreAtomic(t *testing.T) {
+	st := openTestStore(t)
+	parentCatalog := catalogUnitNamed(t, st, "Dwarf", "Dwarf Warrior")
+	championCatalog := catalogUnitNamed(t, st, "Dwarf", "Dwarf Champion")
+
+	t.Run("template capacity", func(t *testing.T) {
+		template, err := st.CreateArmyTemplate("Concurrent Template", 500)
+		if err != nil {
+			t.Fatal(err)
+		}
+		template, err = st.AddTemplateUnit(template.ID, parentCatalog.ID, "Parent", 19)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parentID := template.Units[0].ID
+		start := make(chan struct{})
+		results := make(chan error, 2)
+		var workers sync.WaitGroup
+		for range 2 {
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
+				<-start
+				_, err := st.AddTemplateUnitAttached(template.ID, championCatalog.ID, "Champion", 1, &parentID)
+				results <- err
+			}()
+		}
+		close(start)
+		workers.Wait()
+		close(results)
+		assertOneConcurrentAttachment(t, results)
+		got, err := st.GetArmyTemplate(template.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := validateTemplateAttachments(got.Units); err != nil {
+			t.Fatalf("concurrent template result is invalid: %v", err)
+		}
+	})
+
+	t.Run("army capacity", func(t *testing.T) {
+		army, err := st.CreateArmy("Concurrent Army", 500)
+		if err != nil {
+			t.Fatal(err)
+		}
+		army, err = st.AddArmyUnit(army.ID, parentCatalog.ID, "Parent", 19)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parentID := army.Units[0].ID
+		start := make(chan struct{})
+		results := make(chan error, 2)
+		var workers sync.WaitGroup
+		for range 2 {
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
+				<-start
+				_, err := st.AddArmyUnitAttached(army.ID, championCatalog.ID, "Champion", 1, &parentID)
+				results <- err
+			}()
+		}
+		close(start)
+		workers.Wait()
+		close(results)
+		assertOneConcurrentAttachment(t, results)
+		got, err := st.GetArmy(army.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := validateArmyAttachments(got.Units); err != nil {
+			t.Fatalf("concurrent army result is invalid: %v", err)
+		}
+	})
+
+	t.Run("attach versus parent delete", func(t *testing.T) {
+		template, err := st.CreateArmyTemplate("Concurrent Graph", 500)
+		if err != nil {
+			t.Fatal(err)
+		}
+		template, err = st.AddTemplateUnit(template.ID, parentCatalog.ID, "Parent", 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parentID := template.Units[0].ID
+		start := make(chan struct{})
+		results := make(chan error, 2)
+		var workers sync.WaitGroup
+		workers.Add(2)
+		go func() {
+			defer workers.Done()
+			<-start
+			_, err := st.AddTemplateUnitAttached(template.ID, championCatalog.ID, "Champion", 1, &parentID)
+			results <- err
+		}()
+		go func() {
+			defer workers.Done()
+			<-start
+			_, err := st.DeleteTemplateUnit(template.ID, parentID)
+			results <- err
+		}()
+		close(start)
+		workers.Wait()
+		close(results)
+		successes := 0
+		for err := range results {
+			if err == nil {
+				successes++
+			} else if !errors.Is(err, ErrInvalidAttachment) {
+				t.Fatalf("concurrent graph mutation returned %v", err)
+			}
+		}
+		if successes != 1 {
+			t.Fatalf("successful concurrent graph mutations = %d, want 1", successes)
+		}
+		got, err := st.GetArmyTemplate(template.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := validateTemplateAttachments(got.Units); err != nil {
+			t.Fatalf("concurrent graph result is dangling: %v", err)
+		}
+	})
+}
+
+func assertOneConcurrentAttachment(t *testing.T, results <-chan error) {
+	t.Helper()
+	successes := 0
+	invalid := 0
+	for err := range results {
+		switch {
+		case err == nil:
+			successes++
+		case errors.Is(err, ErrInvalidAttachment):
+			invalid++
+		default:
+			t.Fatalf("concurrent attachment returned %v", err)
+		}
+	}
+	if successes != 1 || invalid != 1 {
+		t.Fatalf("concurrent attachments = %d successful, %d invalid; want 1 and 1", successes, invalid)
+	}
+}
+
+func catalogUnitNamed(t *testing.T, st *Store, nation, name string) CatalogUnit {
+	t.Helper()
+	units, err := st.CatalogUnits(nation, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, unit := range units {
+		if unit.UnitName == name {
+			return unit
+		}
+	}
+	t.Fatalf("catalog unit %q not found", name)
+	return CatalogUnit{}
+}
+
+func assertInvalidAttachment(t *testing.T, operation func() error, messagePart string) {
+	t.Helper()
+	err := operation()
+	if !errors.Is(err, ErrInvalidAttachment) {
+		t.Fatalf("error = %v, want ErrInvalidAttachment", err)
+	}
+	if !strings.Contains(err.Error(), messagePart) {
+		t.Fatalf("error = %q, want text %q", err, messagePart)
 	}
 }
 

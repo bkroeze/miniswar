@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Battlemaps - Miniswar</title>
-  <link rel="stylesheet" href="/static/app.css?v=movebar-20260623">
-  <script defer src="/static/app.js?v=movebar-20260623"></script>
+  <link rel="stylesheet" href="/static/app.css?v=rules-ui-20260714">
+  <script defer src="/static/app.js?v=rules-ui-20260714"></script>
   <script defer src="/static/alpine.min.js"></script>
 </head>
 <body x-data="miniswar" x-init="initBattlemapsPage()">
@@ -55,12 +55,7 @@
             </defs>
             <rect :width="editorBattlemap?.widthMm || 760" :height="editorBattlemap?.heightMm || 520" fill="#f4efe4"></rect>
             <rect :width="editorBattlemap?.widthMm || 760" :height="editorBattlemap?.heightMm || 520" fill="url(#editor-grid)"></rect>
-            <template x-for="terrain in editorBattlemap?.terrains || []" :key="terrain.id">
-              <g @click="selectedTerrainId = terrain.id">
-                <rect :x="terrain.x" :y="terrain.y" :width="terrain.width" :height="terrain.height" :class="`terrain ${terrain.type} ${selectedTerrainId === terrain.id ? 'selected' : ''}`"></rect>
-                <text :x="terrain.x + terrain.width / 2" :y="terrain.y + terrain.height / 2 + 4" text-anchor="middle" :class="`terrain-label ${terrain.type}`" x-text="terrain.label"></text>
-              </g>
-            </template>
+            <g x-ref="editorTerrain"></g>
           </svg>
 
           <div class="terrain-tools">
@@ -71,27 +66,28 @@
             <template x-if="selectedTerrain()">
               <div class="terrain-form">
                 <label>Type
-                  <select x-model="selectedTerrain().type">
+                  <select x-model="selectedTerrain().type" @change="updateEditorTerrainTypeLabel()">
                     <option value="path">path</option>
                     <option value="rough">rough</option>
+                    <option value="water">water</option>
                     <option value="impassable">impassable</option>
                     <option value="passable_obstacle">passable obstacle</option>
                   </select>
                 </label>
                 <label>Label
-                  <input type="text" x-model="selectedTerrain().label">
+                  <input type="text" x-model="selectedTerrain().label" @input="renderEditorTerrain()">
                 </label>
                 <label>X
-                  <input type="number" x-model.number="selectedTerrain().x">
+                  <input type="number" x-model.number="selectedTerrain().x" @input="renderEditorTerrain()">
                 </label>
                 <label>Y
-                  <input type="number" x-model.number="selectedTerrain().y">
+                  <input type="number" x-model.number="selectedTerrain().y" @input="renderEditorTerrain()">
                 </label>
                 <label>Width
-                  <input type="number" min="1" x-model.number="selectedTerrain().width">
+                  <input type="number" min="1" x-model.number="selectedTerrain().width" @input="renderEditorTerrain()">
                 </label>
                 <label>Height
-                  <input type="number" min="1" x-model.number="selectedTerrain().height">
+                  <input type="number" min="1" x-model.number="selectedTerrain().height" @input="renderEditorTerrain()">
                 </label>
               </div>
             </template>
@@ -102,6 +98,14 @@
           <button type="button" @click="deleteEditorBattlemap()" :disabled="!editorBattlemap?.id || editorBattlemap?.isBuiltin">Delete Map</button>
           <button type="button" @click="saveEditorBattlemap()" :disabled="editorBattlemap?.isBuiltin">Save Map</button>
         </div>
+        <section class="feedback-panel" x-show="messages.length" aria-live="polite">
+          <h2>Feedback</h2>
+          <ol class="messages">
+            <template x-for="message in messages" :key="message">
+              <li x-text="message"></li>
+            </template>
+          </ol>
+        </section>
       </section>
     </template>
   </main>

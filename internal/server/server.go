@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html/template"
 	"net/http"
 	"path/filepath"
@@ -571,10 +572,14 @@ func (s *Server) addTemplateUnit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	t, err := s.store.AddTemplateUnit(r.PathValue("id"), req.CatalogUnitID, req.Moniker, req.MiniCount)
+	t, err := s.store.AddTemplateUnitAttached(r.PathValue("id"), req.CatalogUnitID, req.Moniker, req.MiniCount, req.AttachedToUnitID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			writeErrorMessage(w, http.StatusBadRequest, missingResource("catalog unit", req.CatalogUnitID))
+			return
+		}
+		if errors.Is(err, store.ErrInvalidAttachment) {
+			writeError(w, http.StatusBadRequest, err)
 			return
 		}
 		writeError(w, http.StatusInternalServerError, err)
@@ -611,8 +616,16 @@ func (s *Server) updateTemplateUnit(w http.ResponseWriter, r *http.Request) {
 	if req.MiniCount != nil {
 		miniCount = *req.MiniCount
 	}
-	t, err = s.store.UpdateTemplateUnit(r.PathValue("id"), r.PathValue("unitID"), moniker, miniCount)
+	attachedToUnitID := line.AttachedToUnitID
+	if req.AttachedToUnitID.Present {
+		attachedToUnitID = req.AttachedToUnitID.Value
+	}
+	t, err = s.store.UpdateTemplateUnitAttached(r.PathValue("id"), r.PathValue("unitID"), moniker, miniCount, attachedToUnitID)
 	if err != nil {
+		if errors.Is(err, store.ErrInvalidAttachment) {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
@@ -635,6 +648,10 @@ func (s *Server) deleteTemplateUnit(w http.ResponseWriter, r *http.Request) {
 	}
 	t, err = s.store.DeleteTemplateUnit(r.PathValue("id"), r.PathValue("unitID"))
 	if err != nil {
+		if errors.Is(err, store.ErrInvalidAttachment) {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
@@ -674,6 +691,10 @@ func (s *Server) createArmyFromTemplate(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			writeErrorMessage(w, http.StatusBadRequest, missingResource("army template", req.TemplateID))
+			return
+		}
+		if errors.Is(err, store.ErrInvalidAttachment) {
+			writeError(w, http.StatusBadRequest, err)
 			return
 		}
 		writeError(w, http.StatusInternalServerError, err)
@@ -740,10 +761,14 @@ func (s *Server) addArmyUnit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	army, err := s.store.AddArmyUnit(r.PathValue("id"), req.CatalogUnitID, req.Moniker, req.MiniCount)
+	army, err := s.store.AddArmyUnitAttached(r.PathValue("id"), req.CatalogUnitID, req.Moniker, req.MiniCount, req.AttachedToUnitID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			writeErrorMessage(w, http.StatusBadRequest, missingResource("catalog unit", req.CatalogUnitID))
+			return
+		}
+		if errors.Is(err, store.ErrInvalidAttachment) {
+			writeError(w, http.StatusBadRequest, err)
 			return
 		}
 		writeError(w, http.StatusInternalServerError, err)
@@ -784,8 +809,16 @@ func (s *Server) updateArmyUnit(w http.ResponseWriter, r *http.Request) {
 	if req.CurrentHealth != nil {
 		currentHealth = *req.CurrentHealth
 	}
-	army, err = s.store.UpdateArmyUnit(r.PathValue("id"), r.PathValue("unitID"), moniker, miniCount, currentHealth)
+	attachedToUnitID := line.AttachedToUnitID
+	if req.AttachedToUnitID.Present {
+		attachedToUnitID = req.AttachedToUnitID.Value
+	}
+	army, err = s.store.UpdateArmyUnitAttached(r.PathValue("id"), r.PathValue("unitID"), moniker, miniCount, currentHealth, attachedToUnitID)
 	if err != nil {
+		if errors.Is(err, store.ErrInvalidAttachment) {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
@@ -808,6 +841,10 @@ func (s *Server) deleteArmyUnit(w http.ResponseWriter, r *http.Request) {
 	}
 	army, err = s.store.DeleteArmyUnit(r.PathValue("id"), r.PathValue("unitID"))
 	if err != nil {
+		if errors.Is(err, store.ErrInvalidAttachment) {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
@@ -825,16 +862,33 @@ type armyNamePatchRequest struct {
 }
 
 type unitLineRequest struct {
-	CatalogUnitID string `json:"catalogUnitId"`
-	Moniker       string `json:"moniker"`
-	MiniCount     int    `json:"miniCount"`
-	CurrentHealth int    `json:"currentHealth"`
+	CatalogUnitID    string  `json:"catalogUnitId"`
+	Moniker          string  `json:"moniker"`
+	MiniCount        int     `json:"miniCount"`
+	CurrentHealth    int     `json:"currentHealth"`
+	AttachedToUnitID *string `json:"attachedToUnitId"`
 }
 
 type unitLinePatchRequest struct {
-	Moniker       *string `json:"moniker"`
-	MiniCount     *int    `json:"miniCount"`
-	CurrentHealth *int    `json:"currentHealth"`
+	Moniker          *string             `json:"moniker"`
+	MiniCount        *int                `json:"miniCount"`
+	CurrentHealth    *int                `json:"currentHealth"`
+	AttachedToUnitID nullableStringPatch `json:"attachedToUnitId"`
+}
+
+type nullableStringPatch struct {
+	Present bool
+	Value   *string
+}
+
+func (value *nullableStringPatch) UnmarshalJSON(data []byte) error {
+	value.Present = true
+	var decoded *string
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return fmt.Errorf("attachedToUnitId must be a string or null: %w", err)
+	}
+	value.Value = decoded
+	return nil
 }
 
 func templateUnitByID(template store.ArmyTemplate, id string) (store.ArmyTemplateUnit, bool) {

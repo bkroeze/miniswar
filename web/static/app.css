@@ -28,6 +28,7 @@
   --radius-lg: 8px;
   --font-size-xs: 0.8rem;
   --tracking-wide: 0.08em;
+  --dialog-width-sm: 34rem;
 }
 
 * {
@@ -986,6 +987,30 @@ label {
 .modal-status {
   margin: 0.75rem 0;
   color: var(--muted);
+}
+
+.join-game-modal {
+  width: min(var(--dialog-width-sm), 100%);
+}
+
+.join-game-modal form {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.join-game-modal .modal-status {
+  margin: 0;
+}
+
+.join-game-modal .modal-actions button[type="button"] {
+  border-color: var(--line);
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.join-game-error {
+  color: var(--red);
+  font-weight: 700;
 }
 
 .remote-access-modal {

@@ -30,6 +30,9 @@ func TestRemoteGameJoinAndPlayerMutationAuthorization(t *testing.T) {
 	if len(created.PlayerAccess) != 2 {
 		t.Fatalf("playerAccess = %#v, want credentials for both protected seats", created.PlayerAccess)
 	}
+	if !created.AccessRequired {
+		t.Fatal("protected create response did not mark accessRequired")
+	}
 	creator := playerCredential(t, created.PlayerAccess, 1)
 	remote := playerCredential(t, created.PlayerAccess, 2)
 	if creator.Control != game.PlayerControlHuman || !strings.HasPrefix(creator.AccessToken, "mws_") || creator.JoinKey != "" {
@@ -46,6 +49,31 @@ func TestRemoteGameJoinAndPlayerMutationAuthorization(t *testing.T) {
 	}
 	if joined.PlayerID != 2 || !strings.HasPrefix(joined.AccessToken, "mws_") || joined.Game == nil || joined.Game.ID != created.Game.ID {
 		t.Fatalf("join response = %#v", joined)
+	}
+	if !joined.AccessRequired {
+		t.Fatal("join response did not mark accessRequired")
+	}
+	missingSessionResponse := rawRequest(srv, http.MethodGet, "/api/games/session", "")
+	assertJSONError(t, missingSessionResponse, http.StatusUnauthorized, "valid bearer access token required")
+	if missingSessionResponse.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("unauthorized session response Cache-Control = %q", missingSessionResponse.Header().Get("Cache-Control"))
+	}
+	assertJSONError(t, bearerRequest(srv, http.MethodGet, "/api/games/session", "", "invalid"), http.StatusUnauthorized, "valid bearer access token required")
+	sessionResponse := bearerRequest(srv, http.MethodGet, "/api/games/session", "", joined.AccessToken)
+	session := decodePlayerAccessResponse(t, sessionResponse, http.StatusOK)
+	if sessionResponse.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("session response Cache-Control = %q", sessionResponse.Header().Get("Cache-Control"))
+	}
+	if session.PlayerID != 2 || session.AccessToken != "" || !session.AccessRequired || session.Game == nil || session.Game.ID != created.Game.ID {
+		t.Fatalf("session response = %#v", session)
+	}
+	current := decodePlayerAccessResponse(t, rawRequest(srv, http.MethodGet, "/api/games/"+created.Game.ID, ""), http.StatusOK)
+	if !current.AccessRequired {
+		t.Fatal("protected get-game response did not mark accessRequired")
+	}
+	historical := decodePlayerAccessResponse(t, rawRequest(srv, http.MethodGet, "/api/games/"+created.Game.ID+"/steps/0", ""), http.StatusOK)
+	if !historical.AccessRequired {
+		t.Fatalf("protected historical response = %#v", historical)
 	}
 	assertJSONError(t, rawRequest(srv, http.MethodPost, "/api/games/join", `{"joinKey":"`+remote.JoinKey+`"}`), http.StatusUnauthorized, "join key is invalid or has already been used")
 
@@ -101,6 +129,13 @@ func TestAllHumanGameRemainsAuthless(t *testing.T) {
 	created := decodePlayerAccessResponse(t, rawRequest(srv, http.MethodPost, "/api/games", createBody), http.StatusCreated)
 	if len(created.PlayerAccess) != 0 {
 		t.Fatalf("all-human game returned player credentials: %#v", created.PlayerAccess)
+	}
+	if created.AccessRequired {
+		t.Fatal("all-human create response unexpectedly requires access")
+	}
+	current := decodePlayerAccessResponse(t, rawRequest(srv, http.MethodGet, "/api/games/"+created.Game.ID, ""), http.StatusOK)
+	if current.AccessRequired {
+		t.Fatal("all-human get-game response unexpectedly requires access")
 	}
 	unit := firstUnplacedUnitForPlayer(created.Game, created.Game.ActivePlayer)
 	x, y := placementPoint(unit.PlayerID)

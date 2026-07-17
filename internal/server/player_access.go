@@ -125,6 +125,37 @@ func (s *Server) joinGame(w http.ResponseWriter, r *http.Request) {
 	response := gameResponse(joinedGame, nil, nil, []string{fmt.Sprintf("Joined game as player %d.", access.PlayerID)})
 	response.PlayerID = access.PlayerID
 	response.AccessToken = accessToken
+	response.AccessRequired = true
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, response)
+}
+
+func (s *Server) gameSession(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	credential, ok := bearerCredential(r)
+	if !ok {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		writeErrorMessage(w, http.StatusUnauthorized, "valid bearer access token required")
+		return
+	}
+	access, err := s.store.GamePlayerAccessByTokenHash(hashCredential(credential))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			writeErrorMessage(w, http.StatusUnauthorized, "valid bearer access token required")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	joinedGame, err := s.store.GetGame(access.GameID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	response := gameResponse(joinedGame, nil, nil, []string{fmt.Sprintf("Resumed game as player %d.", access.PlayerID)})
+	response.PlayerID = access.PlayerID
+	response.AccessRequired = true
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, response)
 }

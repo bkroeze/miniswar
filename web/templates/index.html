@@ -27,6 +27,10 @@
       <h1 id="landing-title">Miniswar</h1>
       <p>Run tabletop fights on SVG battlemaps with rewindable state, structured feedback, and automation-ready actions.</p>
       <div class="landing-actions">
+        <button class="landing-action primary" type="button" @click="openJoinGame()" x-ref="joinGameTrigger" aria-haspopup="dialog">
+          <span class="landing-action-button">Join Game</span>
+          <span>Enter a player key or resume with this browser's access token.</span>
+        </button>
         <a class="landing-action" href="/armies">
           <span class="landing-action-button">Armies</span>
           <span>Build and maintain army rosters before they enter the arena.</span>
@@ -39,7 +43,7 @@
           <span class="landing-action-button">Load Game</span>
           <span>Resume a saved fight with its action history and snapshots intact.</span>
         </button>
-        <button class="landing-action primary" type="button" @click="showNewGameConfig()">
+        <button class="landing-action" type="button" @click="showNewGameConfig()">
           <span class="landing-action-button">New Game</span>
           <span>Start a new game from an existing battlemap and chosen armies.</span>
         </button>
@@ -154,7 +158,7 @@
             </article>
           </template>
         </section>
-        <section class="combat-choice pending-choice" x-show="pendingChoice()" x-cloak aria-live="assertive">
+        <section class="combat-choice pending-choice" x-show="pendingChoice() && canControlPlayer(pendingChoice()?.playerId ?? pendingChoice()?.player)" x-cloak aria-live="assertive">
           <h2 x-text="pendingChoice()?.prompt || 'Choice required'"></h2>
           <p x-text="pendingChoice() ? `${actionLabel(pendingChoice().kind)} · player ${pendingChoice().playerId} · ${pendingChoice().unitId}` : ''"></p>
           <div class="choice-grid">
@@ -166,7 +170,7 @@
             </template>
           </div>
         </section>
-        <section class="combat-choice" x-show="pendingCombatChoice()" x-cloak>
+        <section class="combat-choice" x-show="pendingCombatChoice() && canControlPlayer(pendingCombatChoice()?.winningPlayerId)" x-cloak>
           <h2>Combat Choice</h2>
           <p x-text="pendingCombatChoice() ? `${pendingCombatChoice().winningUnitId} won against ${pendingCombatChoice().losingUnitId}` : ''"></p>
           <div class="choice-grid">
@@ -175,7 +179,7 @@
             </template>
           </div>
         </section>
-        <section class="action-panel" x-show="game && !isSetupPhase()" x-cloak aria-live="polite">
+        <section class="action-panel" x-show="game && !isSetupPhase() && canControlCurrentTurn()" x-cloak aria-live="polite">
           <h2>Legal Actions</h2>
           <p class="action-hint" x-show="isReadOnlyGame()">This historical step is read-only.</p>
           <p class="action-hint" x-show="pendingChoice()">Resolve the required choice before issuing another command.</p>
@@ -251,10 +255,10 @@
     </section>
 
     <section class="arena-panel">
-      <div class="gameplay-banner" x-show="game && (isReadOnlyGame() || !isSetupPhase())" x-text="gameplayBanner()" aria-live="polite"></div>
-      <div class="placement-hud" x-show="isSetupPhase()">
+      <div class="gameplay-banner" x-show="game && (isReadOnlyGame() || !isSetupPhase() || !canControlCurrentTurn())" x-text="gameplayBanner()" aria-live="polite"></div>
+      <div class="placement-hud" x-show="isSetupPhase() && canControlCurrentTurn()">
         <span x-text="selectedUnitLabel()"></span>
-        <button type="button" @click="confirmPlacement()" :disabled="isReadOnlyGame() || hasPendingChoice() || !placementPreview">Confirm</button>
+        <button type="button" x-show="canControlCurrentTurn()" @click="confirmPlacement()" :disabled="isReadOnlyGame() || hasPendingChoice() || !placementPreview">Confirm</button>
         <span class="placement-message" x-text="messages[0] || ''"></span>
       </div>
       <div class="arena-toolbar">
@@ -280,6 +284,27 @@
       </svg>
     </section>
   </main>
+
+  <div class="modal-backdrop" x-show="joinGameOpen" @click.self="closeJoinGame()" @keydown.escape.window="closeJoinGame()" x-cloak>
+    <section class="modal join-game-modal" role="dialog" aria-modal="true" aria-labelledby="join-game-title" aria-describedby="join-game-help">
+      <div class="modal-header">
+        <h2 id="join-game-title">Join Game</h2>
+        <button type="button" @click="closeJoinGame()" :disabled="joinGameLoading" aria-label="Close join game">Close</button>
+      </div>
+      <form @submit.prevent="submitJoinGame()" :aria-busy="joinGameLoading.toString()">
+        <label for="join-game-credential">Join key or access token
+          <input id="join-game-credential" name="game-credential" type="password" x-ref="joinGameCredential" x-model="joinCredential" :aria-describedby="joinGameError ? 'join-game-help join-game-error' : 'join-game-help'" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+        </label>
+        <p id="join-game-help" class="modal-status">Use the one-time <code>join_</code> key you received, or an <code>mws_</code> access token to resume your seat.</p>
+        <p id="join-game-error" class="join-game-error" x-show="joinGameError" x-text="joinGameError" role="alert"></p>
+        <p class="modal-status" x-show="joinGameLoading" role="status" aria-live="polite">Joining game...</p>
+        <div class="modal-actions">
+          <button type="button" @click="closeJoinGame()" :disabled="joinGameLoading">Cancel</button>
+          <button type="submit" :disabled="joinGameLoading || !joinCredential.trim()" x-text="joinGameLoading ? 'Joining...' : 'Join Game'"></button>
+        </div>
+      </form>
+    </section>
+  </div>
 
   <div class="modal-backdrop" x-show="newGameConfigOpen" @click.self="closeNewGameConfig()" x-cloak>
     <section class="modal setup-modal" role="dialog" aria-modal="true" aria-labelledby="new-game-title">

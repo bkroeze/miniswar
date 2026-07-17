@@ -75,6 +75,26 @@ returning game_id, player_id, control, joined_at`, accessTokenHash, joinedAt, jo
 	return access, nil
 }
 
+func (s *Store) GamePlayerAccessByTokenHash(accessTokenHash string) (GamePlayerAccess, error) {
+	var access GamePlayerAccess
+	err := s.db.QueryRow(`
+select game_id, player_id, control, access_token_hash, joined_at
+from game_player_access
+where access_token_hash = ?`, accessTokenHash).Scan(
+		&access.GameID, &access.PlayerID, &access.Control, &access.AccessTokenHash, &access.JoinedAt,
+	)
+	if err != nil {
+		return GamePlayerAccess{}, err
+	}
+	return access, nil
+}
+
+func (s *Store) GameAccessRequired(gameID string) (bool, error) {
+	var required bool
+	err := s.db.QueryRow(`select exists(select 1 from game_player_access where game_id = ?)`, gameID).Scan(&required)
+	return required, err
+}
+
 func (s *Store) GamePlayerAccessTokenHash(gameID string, playerID int) (bool, string, error) {
 	var count int
 	var tokenHash sql.NullString

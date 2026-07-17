@@ -525,12 +525,13 @@ type APIResponse struct {
 	// LegalActionDetails carries complete request options and constraints for automation clients.
 	LegalActionDetails []LegalAction `json:"legalActionDetails,omitempty"`
 	// ReadOnly marks historical step responses that clients should not mutate.
-	ReadOnly     bool                     `json:"readOnly,omitempty"`
-	Messages     []string                 `json:"messages"`
-	Errors       []string                 `json:"errors,omitempty"`
-	PlayerID     int                      `json:"playerId,omitempty"`
-	AccessToken  string                   `json:"accessToken,omitempty"`
-	PlayerAccess []PlayerAccessCredential `json:"playerAccess,omitempty"`
+	ReadOnly       bool                     `json:"readOnly,omitempty"`
+	Messages       []string                 `json:"messages"`
+	Errors         []string                 `json:"errors,omitempty"`
+	PlayerID       int                      `json:"playerId,omitempty"`
+	AccessToken    string                   `json:"accessToken,omitempty"`
+	PlayerAccess   []PlayerAccessCredential `json:"playerAccess,omitempty"`
+	AccessRequired bool                     `json:"accessRequired,omitempty"`
 }
 
 type GameSummary struct {

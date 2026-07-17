@@ -151,6 +151,32 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '500':
           $ref: '#/components/responses/InternalError'
+  /api/games/session:
+    get:
+      tags: [Games]
+      operationId: resumeGameSession
+      summary: Resume the game seat for a bearer token
+      description: |
+        Resolves the supplied player bearer token to its protected game and seat, then returns
+        current game state and `playerId`. The bearer token is never echoed in the response.
+      security:
+        - PlayerBearer: []
+      responses:
+        '200':
+          description: Protected game seat resumed.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameStateResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /api/games/{id}:
     parameters:
       - $ref: '#/components/parameters/GameId'
@@ -390,9 +416,10 @@ paths:
       description: |
         Opens a Server-Sent Events stream. Each state notification is framed as:
 
-        `id: <stateVersion>\nevent: state\ndata: <compact JSON APIResponse>\n\n`
+        `id: <stateVersion>\nevent: state\ndata: <compact JSON wake-up>\n\n`
 
-        The JSON `data` contains `ok`, `stateVersion`, `decision`, and `messages`. It is a
+        The JSON `data` contains `ok`, `stateVersion`, a small `game` summary, `decision`,
+        and `messages`. It is a
         wake-up, not a replacement for GET `/api/games/{id}`; clients that need full state
         should refetch after receiving it. Reconnect with `Last-Event-ID` set to the last
         processed state version. If that value is behind the current version, the server
@@ -483,7 +510,9 @@ components:
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/ErrorResponse'
+            oneOf:
+              - $ref: '#/components/schemas/ErrorResponse'
+              - $ref: '#/components/schemas/CurrentStateErrorResponse'
     Unauthorized:
       description: The protected player seat requires a valid bearer access token, or the join key is invalid or already consumed.
       headers:
@@ -592,7 +621,7 @@ components:
     ExpectedStateVersion:
       type: integer
       format: int64
-      minimum: 0
+      minimum: 1
       description: Must equal the current `stateVersion` exactly; it is never optional or inferred.
     PlacementRequest:
       type: object
@@ -601,6 +630,10 @@ components:
       properties:
         expectedStateVersion:
           $ref: '#/components/schemas/ExpectedStateVersion'
+        type:
+          type: string
+          const: place
+          description: Optional discriminator included in normalized decision option requests.
         playerId:
           type: integer
           minimum: 1
@@ -623,6 +656,10 @@ components:
       properties:
         expectedStateVersion:
           $ref: '#/components/schemas/ExpectedStateVersion'
+        type:
+          type: string
+          const: activate
+          description: Optional discriminator included in normalized decision option requests.
         playerId:
           type: integer
           minimum: 1
@@ -852,7 +889,7 @@ components:
       properties:
         ok:
           type: boolean
-          const: true
+          description: True for successful responses and false when current state accompanies a mutation error.
         game:
           $ref: '#/components/schemas/Game'
         action:
@@ -883,6 +920,9 @@ components:
         readOnly:
           type: boolean
           description: True for historical state that cannot be used as a mutation base.
+        accessRequired:
+          type: boolean
+          description: True when player mutations require a bearer token and clients must expose controls only for locally credentialed seats.
         messages:
           type: array
           items: {type: string}
@@ -893,7 +933,7 @@ components:
           type: integer
           minimum: 1
           maximum: 2
-          description: Assigned seat in a successful join response.
+          description: Assigned seat in a successful join or session-resume response.
         accessToken:
           type: string
           readOnly: true
@@ -931,11 +971,15 @@ components:
     ActionHistoryResponse:
       type: object
       additionalProperties: false
-      required: [ok, actions]
+      required: [ok, stateVersion, actions]
       properties:
         ok:
           type: boolean
           const: true
+        stateVersion:
+          type: integer
+          format: int64
+          minimum: 0
         actions:
           type: array
           items:
@@ -962,22 +1006,28 @@ components:
           type: integer
           format: int64
           minimum: 0
+    CurrentStateErrorResponse:
+      allOf:
+        - $ref: '#/components/schemas/GameStateResponse'
+        - type: object
+          required: [errors]
+          properties:
+            ok:
+              type: boolean
+              const: false
+            errors:
+              type: array
+              minItems: 1
+              items: {type: string}
     StaleStateResponse:
       allOf:
-        - $ref: '#/components/schemas/ErrorResponse'
-        - type: object
-          required: [stateVersion]
-          properties:
-            stateVersion:
-              type: integer
-              format: int64
-              minimum: 0
-              description: Current authoritative version, when available.
+        - $ref: '#/components/schemas/CurrentStateErrorResponse'
+      description: Current authoritative game state and decision returned after an optimistic-concurrency conflict.
     StateEventData:
       type: object
       additionalProperties: false
-      required: [ok, stateVersion, decision, messages]
-      description: Compact API response serialized into the SSE `data` line.
+      required: [ok, stateVersion, game, decision, messages]
+      description: Compact wake-up state serialized as one JSON SSE `data` line; fetch the game endpoint for full authoritative state.
       properties:
         ok:
           type: boolean
@@ -986,11 +1036,30 @@ components:
           type: integer
           format: int64
           minimum: 0
+        game:
+          $ref: '#/components/schemas/StateEventGame'
         decision:
           $ref: '#/components/schemas/AgentDecision'
         messages:
           type: array
           items: {type: string}
+    StateEventGame:
+      type: object
+      additionalProperties: false
+      required: [id, round, phase, activePlayer]
+      properties:
+        id:
+          type: string
+          minLength: 1
+        round:
+          type: integer
+          minimum: 1
+        phase:
+          type: string
+        activePlayer:
+          type: integer
+          minimum: 1
+          maximum: 2
     AgentDecision:
       type: object
       additionalProperties: false
@@ -1082,7 +1151,7 @@ components:
     ActionParameter:
       type: object
       additionalProperties: false
-      required: [name, type, required, exclusiveMinimum]
+      required: [name, type, required]
       description: Constraint for one JSON property in an option's `request`.
       properties:
         name:

@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""Wait for one Miniswar state event and print a compact TOON summary."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import shlex
+import signal
+import socket
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any
+
+MAX_TIMEOUT_SECONDS = 3600
+MAX_SSE_EVENT_BYTES = 1 << 20
+MAX_SSE_LINE_BYTES = 1 << 20
+
+class WaitDeadlineReached(BaseException):
+    pass
+
+
+def raise_wait_deadline(_signum: int, _frame: Any) -> None:
+    raise WaitDeadlineReached
+
+
+class ArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        print(f"error: {toon_string(message)}")
+        print(f"help: {toon_string(f'Run {self.prog} --help for usage examples')}")
+        raise SystemExit(2)
+
+
+def toon_string(value: Any) -> str:
+    return json.dumps(str(value), ensure_ascii=False)
+
+
+def print_error(message: str, *, status: int | None = None, help_text: str = "") -> None:
+    print("error:")
+    if status is not None:
+        print(f"  status: {status}")
+    print(f"  message: {toon_string(message)}")
+    if help_text:
+        print(f"help: {toon_string(help_text)}")
+
+
+
+
+def response_socket(response: Any) -> socket.socket | None:
+    current = getattr(response, "fp", None)
+    for attribute in ("raw", "_sock"):
+        if current is None:
+            return None
+        current = getattr(current, attribute, None)
+    return current if isinstance(current, socket.socket) else None
+
+
+def read_line(response: Any, deadline: float) -> bytes | None:
+    line = bytearray()
+    stream_socket = response_socket(response)
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        if stream_socket is not None:
+            stream_socket.settimeout(remaining)
+        try:
+            chunk = response.read(1)
+        except (TimeoutError, socket.timeout):
+            return None
+        if chunk == b"":
+            return bytes(line) if line else b""
+        line.extend(chunk)
+        if chunk == b"\n":
+            return bytes(line)
+        if len(line) > MAX_SSE_LINE_BYTES:
+            raise ValueError("the server sent an SSE line larger than 1 MiB")
+
+
+def next_state_event(response: Any, deadline: float) -> tuple[str, dict[str, Any]] | None:
+    event_type = "message"
+    event_id = ""
+    data_lines: list[str] = []
+    event_size = 0
+
+    while True:
+        raw_line = read_line(response, deadline)
+        if raw_line is None:
+            return None
+        if raw_line == b"":
+            raise ConnectionError("the server closed the event stream before sending a state event")
+        event_size += len(raw_line)
+        if event_size > MAX_SSE_EVENT_BYTES:
+            raise ValueError("the server sent an SSE event larger than 1 MiB")
+        line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+        if line == "":
+            if event_type == "state" and data_lines:
+                try:
+                    payload = json.loads("\n".join(data_lines))
+                except json.JSONDecodeError as exc:
+                    raise ValueError("the server sent malformed state event JSON") from exc
+                if not isinstance(payload, dict):
+                    raise ValueError("the server sent a non-object state event")
+                return event_id, payload
+            event_type = "message"
+            event_id = ""
+            data_lines = []
+            event_size = 0
+            continue
+        if line.startswith(":"):
+            continue
+        field, separator, value = line.partition(":")
+        if separator and value.startswith(" "):
+            value = value[1:]
+        if field == "event":
+            event_type = value
+        elif field == "id":
+            event_id = value
+        elif field == "data":
+            data_lines.append(value)
+
+
+def print_event(event_id: str, payload: dict[str, Any], base_url: str, game_id: str) -> None:
+    decision = payload.get("decision") if isinstance(payload.get("decision"), dict) else {}
+    game = payload.get("game") if isinstance(payload.get("game"), dict) else {}
+    state_version = payload.get("stateVersion", game.get("stateVersion", event_id or 0))
+    if not isinstance(state_version, int) or isinstance(state_version, bool):
+        raise ValueError("the server sent a state event without an integer stateVersion")
+    options = decision.get("options") if isinstance(decision.get("options"), list) else []
+
+    print("event:")
+    print(f"  id: {toon_string(event_id)}")
+    print(f"  stateVersion: {state_version}")
+    print(f"  gameId: {toon_string(game.get('id', game_id))}")
+    if isinstance(game.get("round"), int):
+        print(f"  round: {game['round']}")
+    if game.get("phase") is not None:
+        print(f"  phase: {toon_string(game['phase'])}")
+    if isinstance(game.get("activePlayer"), int):
+        print(f"  activePlayer: {game['activePlayer']}")
+    print("  decision:")
+    print(f"    kind: {toon_string(decision.get('kind', 'unavailable'))}")
+    if isinstance(decision.get("playerId"), int):
+        print(f"    playerId: {decision['playerId']}")
+    if decision.get("unitId"):
+        print(f"    unitId: {toon_string(decision['unitId'])}")
+    print(f"    prompt: {toon_string(decision.get('prompt', ''))}")
+    if decision.get("method"):
+        print(f"    method: {toon_string(decision['method'])}")
+    if decision.get("endpoint"):
+        print(f"    endpoint: {toon_string(decision['endpoint'])}")
+    print(f"    optionCount: {len(options)}")
+    state_url = f"{base_url}/api/games/{urllib.parse.quote(game_id, safe='')}"
+    command = f"curl -sS --connect-timeout 10 --max-time 30 {shlex.quote(state_url)}"
+    print(f"help: {toon_string(f'Fetch authoritative options: {command}')}")
+
+
+def print_timeout(args: argparse.Namespace) -> None:
+    print("event: null")
+    print(f"waitedSeconds: {args.timeout:g}")
+    print(f"lastEventId: {args.last_event_id}")
+    command = (
+        f"{shlex.quote(sys.argv[0])} --url {shlex.quote(args.url)} "
+        f"--game {shlex.quote(args.game)} --last-event-id {args.last_event_id} --timeout {args.timeout:g}"
+    )
+    print(f"help: {toon_string(f'No newer state was published; wait again with: {command}')}")
+
+
+def parser() -> ArgumentParser:
+    result = ArgumentParser(
+        description="Wait for one Miniswar SSE state event, then exit with a compact TOON summary.",
+        epilog=(
+            "examples:\n"
+            "  scripts/miniswar-sse --game <game-id>\n"
+            "  scripts/miniswar-sse --url https://example.test --game <game-id> --last-event-id 12 --timeout 60"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    result.add_argument(
+        "--url",
+        default=os.environ.get("MINISWAR_URL", "http://127.0.0.1:8080"),
+        help="Miniswar base URL (default: MINISWAR_URL or http://127.0.0.1:8080)",
+    )
+    result.add_argument("--game", required=True, help="opaque game ID")
+    result.add_argument(
+        "--last-event-id",
+        type=int,
+        default=0,
+        help="last processed stateVersion; waits for a newer version (default: 0)",
+    )
+    result.add_argument(
+        "--timeout",
+        type=float,
+        default=30,
+        help=f"maximum seconds to wait, greater than 0 and at most {MAX_TIMEOUT_SECONDS} (default: 30)",
+    )
+    return result
+
+
+def main() -> int:
+    args = parser().parse_args()
+    if args.last_event_id < 0:
+        print_error("--last-event-id must be non-negative", help_text=f"Run {sys.argv[0]} --help")
+        return 2
+    if not math.isfinite(args.timeout) or args.timeout <= 0 or args.timeout > MAX_TIMEOUT_SECONDS:
+        print_error(
+            f"--timeout must be greater than zero and at most {MAX_TIMEOUT_SECONDS}",
+            help_text=f"Run {sys.argv[0]} --help",
+        )
+        return 2
+    args.url = args.url.rstrip("/")
+    if not args.url:
+        print_error("--url must not be empty", help_text=f"Run {sys.argv[0]} --help")
+        return 2
+
+    game_path = urllib.parse.quote(args.game, safe="")
+    request = urllib.request.Request(
+        f"{args.url}/api/games/{game_path}/events",
+        headers={
+            "Accept": "text/event-stream",
+            "Last-Event-ID": str(args.last_event_id),
+            "User-Agent": "miniswar-sse/1",
+        },
+    )
+    deadline = time.monotonic() + args.timeout
+    previous_alarm_handler = signal.signal(signal.SIGALRM, raise_wait_deadline)
+    signal.setitimer(signal.ITIMER_REAL, args.timeout)
+    try:
+        try:
+            try:
+                with urllib.request.urlopen(request, timeout=min(args.timeout, 30)) as response:
+                    event = next_state_event(response, deadline)
+            except urllib.error.HTTPError as exc:
+                exc.close()
+                print_error(
+                    "the server rejected the event stream request",
+                    status=exc.code,
+                    help_text="Check --url and --game, then retry the event wait",
+                )
+                return 1
+            except urllib.error.URLError:
+                print_error(
+                    f"could not connect to Miniswar at {args.url}",
+                    help_text="Check --url and that the Miniswar server is running",
+                )
+                return 1
+            except (ConnectionError, ValueError) as exc:
+                print_error(str(exc), help_text="Reconnect with the last successfully processed event ID")
+                return 1
+            except KeyboardInterrupt:
+                print_error("event wait interrupted", help_text="Run the wait command again when ready")
+                return 130
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+    except WaitDeadlineReached:
+        event = None
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous_alarm_handler)
+
+    if event is None:
+        print_timeout(args)
+        return 0
+    event_id, payload = event
+    try:
+        print_event(event_id, payload, args.url, args.game)
+    except ValueError as exc:
+        print_error(str(exc), help_text="Reconnect with the last successfully processed event ID")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

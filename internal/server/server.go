@@ -81,6 +81,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("DELETE /api/armies/{id}/units/{unitID}", s.deleteArmyUnit)
 	mux.HandleFunc("POST /api/games", s.createGame)
 	mux.HandleFunc("POST /api/games/join", s.joinGame)
+	mux.HandleFunc("GET /api/games/session", s.gameSession)
 	mux.HandleFunc("GET /api/games", s.listGames)
 	mux.HandleFunc("GET /api/games/{id}", s.getGame)
 	mux.HandleFunc("GET /api/games/{id}/steps/{step}", s.getGameStep)
@@ -186,6 +187,7 @@ func (s *Server) createGame(w http.ResponseWriter, r *http.Request) {
 	s.publishGame(g)
 	response := gameResponse(g, nil, nil, []string{"Game created."})
 	response.PlayerAccess = credentials
+	response.AccessRequired = len(credentials) > 0
 	if len(credentials) > 0 {
 		w.Header().Set("Cache-Control", "no-store")
 	}
@@ -228,7 +230,13 @@ func (s *Server) getGame(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, gameResponse(g, nil, nil, nil))
+	response := gameResponse(g, nil, nil, nil)
+	response.AccessRequired, err = s.store.GameAccessRequired(g.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) getGameStep(w http.ResponseWriter, r *http.Request) {
@@ -246,10 +254,17 @@ func (s *Server) getGameStep(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, err)
 		return
 	}
+	accessRequired, err := s.store.GameAccessRequired(g.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
 	currentStep := len(g.ActionHistory)
 	switch {
 	case step == currentStep:
-		writeJSON(w, http.StatusOK, gameResponse(g, nil, nil, nil))
+		response := gameResponse(g, nil, nil, nil)
+		response.AccessRequired = accessRequired
+		writeJSON(w, http.StatusOK, response)
 		return
 	case step > currentStep:
 		writeErrorMessage(w, http.StatusNotFound, "game step "+strconv.Itoa(step)+" not found")
@@ -276,6 +291,7 @@ func (s *Server) getGameStep(w http.ResponseWriter, r *http.Request) {
 	stepGame.Snapshots = g.Snapshots
 	response := gameResponse(stepGame, nil, nil, nil)
 	response.ReadOnly = true
+	response.AccessRequired = accessRequired
 	writeJSON(w, http.StatusOK, response)
 }
 
@@ -1022,6 +1038,9 @@ func (s *Server) persistMutation(g *game.Game, actionIndex int, before string, e
 }
 
 func gameResponse(g *game.Game, action *game.ActionRecord, roll []int, messages []string) game.APIResponse {
+	if messages == nil {
+		messages = []string{}
+	}
 	decision := game.AgentDecisionForGame(g)
 	return game.APIResponse{
 		OK:                 true,

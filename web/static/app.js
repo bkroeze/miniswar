@@ -14,6 +14,11 @@ function createMiniswarApp() {
     remoteJoinKeys: [],
     remoteJoinKeyCopyStatus: {},
     playerAccessTokens: {},
+    gameAccessRequired: false,
+    joinGameOpen: false,
+    joinCredential: "",
+    joinGameLoading: false,
+    joinGameError: "",
     displayMode: "landing",
     gameReadOnly: false,
     savedGames: [],
@@ -66,6 +71,67 @@ function createMiniswarApp() {
       return this.displayMode === "landing";
     },
 
+    openJoinGame() {
+      this.joinGameError = "";
+      this.joinGameOpen = true;
+      this.$nextTick(() => this.$refs.joinGameCredential?.focus());
+    },
+
+    closeJoinGame() {
+      if (!this.joinGameOpen || this.joinGameLoading) return;
+      this.joinGameOpen = false;
+      this.joinCredential = "";
+      this.joinGameError = "";
+      this.$nextTick(() => this.$refs.joinGameTrigger?.focus());
+    },
+
+    async submitJoinGame() {
+      if (this.joinGameLoading) return;
+      const credential = this.joinCredential.trim();
+      const isJoinKey = credential.startsWith("join_");
+      const isAccessToken = credential.startsWith("mws_");
+      if (!isJoinKey && !isAccessToken) {
+        this.joinGameError = "Enter a join key beginning with join_ or an access token beginning with mws_.";
+        return;
+      }
+
+      this.joinGameLoading = true;
+      this.joinGameError = "";
+      try {
+        const response = isAccessToken
+          ? await this.api("/api/games/session", {
+              headers: { Authorization: `Bearer ${credential}` },
+            })
+          : await this.api("/api/games/join", {
+              method: "POST",
+              body: JSON.stringify({ joinKey: credential }),
+            });
+        if (!response.ok) {
+          this.joinGameError =
+            [...(response.errors || []), ...(response.messages || [])][0] ||
+            "Unable to join game. Check the credential and try again.";
+          return;
+        }
+
+        const token = isAccessToken ? credential : response.accessToken;
+        if (!response.game?.id || response.playerId === undefined || response.playerId === null || !token) {
+          this.joinGameError = "The server returned an incomplete game session. Request a new credential and try again.";
+          return;
+        }
+        this.persistPlayerAccessToken(response.game.id, response.playerId, token);
+        this.enterGameDisplay();
+        await this.setGameFromResponse(response, { resetSelection: true, readOnly: false });
+        this.messages = [...(response.messages || []), ...(response.errors || [])];
+        this.joinGameOpen = false;
+        this.joinCredential = "";
+        this.joinGameError = "";
+      } catch {
+        this.joinGameError = "Unable to join game. Check your connection and try again.";
+      } finally {
+        this.joinGameLoading = false;
+      }
+    },
+
     enterGameDisplay() {
       this.displayMode = "game";
     },
@@ -114,6 +180,20 @@ function createMiniswarApp() {
       return `miniswar:game:${String(gameId)}:player:${String(playerId)}:access-token`;
     },
 
+    persistPlayerAccessToken(gameId, playerId, accessToken) {
+      if (!gameId || playerId === undefined || playerId === null || !accessToken) return;
+      const key = this.playerAccessStorageKey(gameId, playerId);
+      this.playerAccessTokens = {
+        ...this.playerAccessTokens,
+        [key]: accessToken,
+      };
+      try {
+        localStorage.setItem(key, accessToken);
+      } catch {
+        // The in-memory copy keeps this tab usable when persistent storage is unavailable.
+      }
+    },
+
     persistHumanAccessTokens(gameId, playerAccess = []) {
       if (!gameId) return;
       for (const access of playerAccess) {
@@ -139,6 +219,35 @@ function createMiniswarApp() {
       } catch {
         return "";
       }
+    },
+
+    canControlPlayer(playerId) {
+      if (!this.game) return false;
+      if (!this.gameAccessRequired) return true;
+      if (playerId === undefined || playerId === null) return false;
+      return Boolean(this.playerAccessToken(this.game.id, playerId));
+    },
+
+    currentTurnPlayerId() {
+      if (!this.game || this.game.phase === "complete") return null;
+      const pending = this.pendingChoice();
+      if (pending) return pending.playerId ?? pending.player ?? this.game.activePlayer;
+      const combatChoice = this.pendingCombatChoice();
+      if (combatChoice) return combatChoice.winningPlayerId ?? this.game.activePlayer;
+      if (this.isSetupPhase()) return this.currentPlacementUnit()?.playerId ?? null;
+      return this.game.currentActivation?.playerId ?? this.game.activePlayer ?? null;
+    },
+
+    canControlCurrentTurn() {
+      if (!this.game) return false;
+      const playerId = this.currentTurnPlayerId();
+      return playerId === null || this.canControlPlayer(playerId);
+    },
+
+    waitingForPlayerMessage() {
+      const playerId = this.currentTurnPlayerId();
+      if (playerId === null || this.canControlPlayer(playerId)) return "";
+      return `Waiting for Player ${playerId}.`;
     },
 
     showRemoteJoinKeys(playerAccess = []) {
@@ -486,7 +595,7 @@ function createMiniswarApp() {
     async confirmPlacement() {
       if (this.rejectReadOnlyAction()) return;
       const unit = this.currentPlacementUnit();
-      if (!unit || !this.placementPreview || this.hasPendingChoice()) return;
+      if (!unit || !this.canControlPlayer(unit.playerId) || !this.placementPreview || this.hasPendingChoice()) return;
       const response = await this.api(`/api/games/${this.game.id}/placements`, {
         method: "POST",
         body: JSON.stringify({
@@ -555,8 +664,10 @@ function createMiniswarApp() {
       const pending = this.pendingChoice();
       if (!pending || !option?.id) return;
       const unit = this.game?.units?.find((candidate) => candidate.id === (pending.unitId || pending.unit));
+      const playerId = pending.playerId || pending.player || unit?.playerId || this.game.activePlayer;
+      if (!this.canControlPlayer(playerId)) return;
       const payload = {
-        playerId: pending.playerId || pending.player || unit?.playerId || this.game.activePlayer,
+        playerId,
         unitId: pending.unitId || pending.unit || unit?.id || this.currentActivationUnit()?.id,
         type: "resolve_choice",
         choice: option.id,
@@ -600,7 +711,7 @@ function createMiniswarApp() {
     async resolveCombatChoice(combatChoice, distanceMm = 0) {
       if (this.rejectReadOnlyAction()) return;
       const choice = this.pendingCombatChoice();
-      if (!choice) return;
+      if (!choice || !this.canControlPlayer(choice.winningPlayerId)) return;
       this.clearActiveCommand();
       const requestedDistanceMm = distanceMm > 0 ? distanceMm : this.defaultCombatChoiceDistance(combatChoice);
       const payload = {
@@ -998,6 +1109,7 @@ function createMiniswarApp() {
     },
 
     legalActionSummaries() {
+      if (!this.canControlCurrentTurn()) return [];
       return (this.legalActionDetails || []).map((action) => {
         const targets = this.actionTargetOptions(action.type).map((target) => this.targetLabelForAction(action.type, target));
         const constraints = [];
@@ -1038,11 +1150,23 @@ function createMiniswarApp() {
     },
 
     canActivate() {
-      return Boolean(this.game && !this.isReadOnlyGame() && !this.hasPendingChoice() && !this.game.currentActivation && this.selectedActivatableUnit());
+      return Boolean(
+        this.game &&
+          !this.isReadOnlyGame() &&
+          !this.hasPendingChoice() &&
+          !this.game.currentActivation &&
+          this.canControlPlayer(this.game.activePlayer) &&
+          this.selectedActivatableUnit(),
+      );
     },
 
     canAct() {
-      return Boolean(this.game?.currentActivation && !this.isReadOnlyGame() && !this.hasPendingChoice());
+      return Boolean(
+        this.game?.currentActivation &&
+          !this.isReadOnlyGame() &&
+          !this.hasPendingChoice() &&
+          this.canControlPlayer(this.game.currentActivation.playerId),
+      );
     },
 
     isCommandActive(type, direction = "") {
@@ -1186,6 +1310,8 @@ function createMiniswarApp() {
       if (this.showLanding()) return "Choose how to begin";
       if (!this.game) return "Loading";
       if (this.isReadOnlyGame()) return `Read-only step ${this.gameStep()}`;
+      const waiting = this.waitingForPlayerMessage();
+      if (waiting) return waiting;
       if (this.game.phase === "complete") {
         return this.game.winnerPlayerId ? `Game complete: player ${this.game.winnerPlayerId} wins` : "Game complete: draw";
       }
@@ -1211,6 +1337,8 @@ function createMiniswarApp() {
     gameplayBanner() {
       if (!this.game) return "";
       if (this.isReadOnlyGame()) return `Read-only Historical Step ${this.gameStep()}`;
+      const waiting = this.waitingForPlayerMessage();
+      if (waiting) return waiting;
       if (this.game.phase === "complete") {
         return this.game.winnerPlayerId ? `Game Complete - Player ${this.game.winnerPlayerId} Wins` : "Game Complete - Draw";
       }
@@ -1242,6 +1370,11 @@ function createMiniswarApp() {
     },
 
     async setGameFromResponse(response, options = {}) {
+      if (Object.prototype.hasOwnProperty.call(response, "accessRequired")) {
+        this.gameAccessRequired = Boolean(response.accessRequired);
+      } else if (response.game?.id && response.game.id !== this.game?.id) {
+        this.gameAccessRequired = false;
+      }
       this.legalActions.splice(0, this.legalActions.length, ...(response.legalActions || []));
       this.legalActionDetails.splice(0, this.legalActionDetails.length, ...(response.legalActionDetails || []));
       await this.setGame(response.game, options);
@@ -1253,7 +1386,7 @@ function createMiniswarApp() {
       const previousActivationUnitId = this.game?.currentActivation?.unitId || "";
       this.game = game;
       if (options.readOnly !== undefined) this.gameReadOnly = Boolean(options.readOnly);
-      if (this.isReadOnlyGame()) {
+      if (this.isReadOnlyGame() || !this.canControlCurrentTurn()) {
         this.placementPreview = null;
         this.clearActiveCommand();
       }
@@ -1385,6 +1518,7 @@ function createMiniswarApp() {
         if (!clickedUnit) this.rejectReadOnlyAction();
         return;
       }
+      if (!this.canControlCurrentTurn()) return;
       if (this.hasPendingChoice()) return;
       if (!this.isSetupPhase()) {
         if (clickedUnit) return;
@@ -1664,7 +1798,7 @@ function createMiniswarApp() {
       const root = document.querySelector('[x-ref="overlays"]');
       if (!root) return;
       root.replaceChildren();
-      if (!this.game || this.isReadOnlyGame() || this.isSetupPhase()) return;
+      if (!this.game || this.isReadOnlyGame() || this.isSetupPhase() || !this.canControlCurrentTurn()) return;
       if (this.pendingChoice()) return;
       if (this.pendingCombatChoice()) {
         this.renderCombatChoiceOverlay(root);

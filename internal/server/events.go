@@ -19,6 +19,21 @@ type gameEvent struct {
 	data         []byte
 }
 
+type gameEventData struct {
+	OK           bool               `json:"ok"`
+	StateVersion int64              `json:"stateVersion"`
+	Game         gameEventGame      `json:"game"`
+	Decision     game.AgentDecision `json:"decision"`
+	Messages     []string           `json:"messages"`
+}
+
+type gameEventGame struct {
+	ID           string `json:"id"`
+	Round        int    `json:"round"`
+	Phase        string `json:"phase"`
+	ActivePlayer int    `json:"activePlayer"`
+}
+
 type gameEventHub struct {
 	mu          sync.Mutex
 	subscribers map[string]map[chan gameEvent]struct{}
@@ -83,11 +98,11 @@ func (s *Server) publishGame(g *game.Game) {
 	if s.events == nil || g == nil {
 		return
 	}
-	data, err := json.Marshal(gameResponse(g, nil, nil, nil))
+	event, err := eventForGame(g)
 	if err != nil {
 		return
 	}
-	s.events.publish(g.ID, gameEvent{stateVersion: g.StateVersion, data: data})
+	s.events.publish(g.ID, event)
 }
 
 func (s *Server) gameEvents(w http.ResponseWriter, r *http.Request) {
@@ -155,7 +170,18 @@ func (s *Server) gameEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 func eventForGame(g *game.Game) (gameEvent, error) {
-	data, err := json.Marshal(gameResponse(g, nil, nil, nil))
+	data, err := json.Marshal(gameEventData{
+		OK:           true,
+		StateVersion: g.StateVersion,
+		Game: gameEventGame{
+			ID:           g.ID,
+			Round:        g.Round,
+			Phase:        g.Phase,
+			ActivePlayer: g.ActivePlayer,
+		},
+		Decision: game.AgentDecisionForGame(g),
+		Messages: []string{},
+	})
 	if err != nil {
 		return gameEvent{}, err
 	}

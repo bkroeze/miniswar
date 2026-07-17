@@ -242,6 +242,107 @@ func TestRemotePlayerAccessUIWiring(t *testing.T) {
 	}
 }
 
+func TestBrowserJoinAndSeatControlUIWiring(t *testing.T) {
+	root := repoRoot(t)
+	indexHTML := mustReadFile(t, filepath.Join(root, "web/templates/index.html"))
+	for _, binding := range []string{
+		`@click="openJoinGame()"`,
+		`x-show="joinGameOpen"`,
+		`role="dialog"`,
+		`aria-modal="true"`,
+		`aria-labelledby="join-game-title"`,
+		`x-model="joinCredential"`,
+		`@submit.prevent="submitJoinGame()"`,
+		`x-show="joinGameLoading"`,
+		`x-show="joinGameError"`,
+		`role="alert"`,
+		`pendingChoice() && canControlPlayer(`,
+		`pendingCombatChoice() && canControlPlayer(`,
+		`x-show="game && !isSetupPhase() && canControlCurrentTurn()"`,
+		`x-show="isSetupPhase() && canControlCurrentTurn()"`,
+		`x-show="canControlCurrentTurn()" @click="confirmPlacement()"`,
+	} {
+		if !strings.Contains(indexHTML, binding) {
+			t.Errorf("browser join and seat-control UI is missing binding %q", binding)
+		}
+	}
+
+	appJS := mustReadFile(t, filepath.Join(root, "web/static/app.js"))
+	submitJoin := appMethodSource(t, appJS, "async submitJoinGame()")
+	for _, requirement := range []string{
+		`credential.startsWith("join_")`,
+		`credential.startsWith("mws_")`,
+		`"/api/games/join"`,
+		`"/api/games/session"`,
+		`body: JSON.stringify({ joinKey: credential })`,
+		"Authorization: `Bearer ${credential}`",
+		`const token = isAccessToken ? credential : response.accessToken`,
+		`this.persistPlayerAccessToken(response.game.id, response.playerId, token)`,
+		`await this.setGameFromResponse(response`,
+		`this.joinGameOpen = false`,
+	} {
+		if !strings.Contains(submitJoin, requirement) {
+			t.Errorf("join/session submission must include %q; source:\n%s", requirement, submitJoin)
+		}
+	}
+	if strings.Contains(submitJoin, "location") || strings.Contains(submitJoin, "URLSearchParams") {
+		t.Errorf("credentials must never be written to a URL; source:\n%s", submitJoin)
+	}
+
+	persistToken := appMethodSource(t, appJS, "persistPlayerAccessToken(gameId, playerId, accessToken)")
+	for _, requirement := range []string{
+		`this.playerAccessStorageKey(gameId, playerId)`,
+		`this.playerAccessTokens`,
+		`localStorage.setItem(key, accessToken)`,
+	} {
+		if !strings.Contains(persistToken, requirement) {
+			t.Errorf("joined seat token persistence must include %q; source:\n%s", requirement, persistToken)
+		}
+	}
+
+	playerToken := appMethodSource(t, appJS, "playerAccessToken(gameId, playerId)")
+	if !strings.Contains(playerToken, `localStorage.getItem(key)`) {
+		t.Errorf("seat scoping must restore persisted tokens on reload; source:\n%s", playerToken)
+	}
+
+	setGameFromResponse := appMethodSource(t, appJS, "async setGameFromResponse(response, options = {})")
+	for _, requirement := range []string{
+		`Object.prototype.hasOwnProperty.call(response, "accessRequired")`,
+		`this.gameAccessRequired = Boolean(response.accessRequired)`,
+		`response.game.id !== this.game?.id`,
+	} {
+		if !strings.Contains(setGameFromResponse, requirement) {
+			t.Errorf("response accessRequired handling must include %q; source:\n%s", requirement, setGameFromResponse)
+		}
+	}
+
+	canControlPlayer := appMethodSource(t, appJS, "canControlPlayer(playerId)")
+	for _, requirement := range []string{
+		`if (!this.gameAccessRequired) return true`,
+		`this.playerAccessToken(this.game.id, playerId)`,
+	} {
+		if !strings.Contains(canControlPlayer, requirement) {
+			t.Errorf("player control derivation must include %q; source:\n%s", requirement, canControlPlayer)
+		}
+	}
+
+	for signature, guard := range map[string]string{
+		"async confirmPlacement()":                                `this.canControlPlayer(unit.playerId)`,
+		"async resolveChoice(option)":                             `this.canControlPlayer(playerId)`,
+		"async resolveCombatChoice(combatChoice, distanceMm = 0)": `this.canControlPlayer(choice.winningPlayerId)`,
+		"canActivate()":                                           `this.canControlPlayer(this.game.activePlayer)`,
+		"canAct()":                                                `this.canControlPlayer(this.game.currentActivation.playerId)`,
+		"legalActionSummaries()":                                  `this.canControlCurrentTurn()`,
+		"async arenaClicked(event)":                               `this.canControlCurrentTurn()`,
+		"renderOverlays()":                                        `this.canControlCurrentTurn()`,
+	} {
+		source := appMethodSource(t, appJS, signature)
+		if !strings.Contains(source, guard) {
+			t.Errorf("%s must guard opponent commands with %q; source:\n%s", signature, guard, source)
+		}
+	}
+}
+
 func TestSpecialRuleUIBehaviorOrdering(t *testing.T) {
 	root := repoRoot(t)
 	appJS := mustReadFile(t, filepath.Join(root, "web/static/app.js"))

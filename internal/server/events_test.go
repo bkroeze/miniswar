@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -47,11 +48,17 @@ func TestGameEventsSendsImmediateCompactStateEvent(t *testing.T) {
 	if !response.OK || response.Game == nil || response.Game.ID != g.ID {
 		t.Fatalf("event response does not contain current game: %+v", response)
 	}
-	if response.StateVersion != g.StateVersion || response.Game.StateVersion != g.StateVersion {
-		t.Fatalf("event state versions = response %d, game %d; want %d", response.StateVersion, response.Game.StateVersion, g.StateVersion)
+	if response.StateVersion != g.StateVersion {
+		t.Fatalf("event state version = %d, want %d", response.StateVersion, g.StateVersion)
+	}
+	if strings.Contains(events[0].data, `"actionHistory"`) {
+		t.Fatal("event wake-up payload must not grow with action history")
 	}
 	if response.Decision == nil {
 		t.Fatal("event response is missing the current decision")
+	}
+	if response.Messages == nil {
+		t.Fatal("event response messages must be an empty array, not null")
 	}
 }
 
@@ -82,8 +89,50 @@ func TestGameEventsSuppressesLastEventIDUntilNewStateIsPublished(t *testing.T) {
 	if err := json.Unmarshal([]byte(events[0].data), &response); err != nil {
 		t.Fatal(err)
 	}
-	if response.Game == nil || response.Game.StateVersion != g.StateVersion {
+	if response.Game == nil || response.Game.ID != g.ID || response.StateVersion != g.StateVersion {
 		t.Fatalf("published response has stale state: %+v", response)
+	}
+}
+
+func TestGameEventsPublishesOverHTTP(t *testing.T) {
+	srv, g := newEventTestServer(t)
+	httpServer := httptest.NewServer(srv.Routes())
+	defer httpServer.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, httpServer.URL+"/api/games/"+g.ID+"/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Last-Event-ID", strconv.FormatInt(g.StateVersion, 10))
+	response, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+
+	g.StateVersion++
+	if err := srv.store.SaveGame(g); err != nil {
+		t.Fatal(err)
+	}
+	srv.publishGame(g)
+
+	reader := bufio.NewReader(response.Body)
+	var body strings.Builder
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		body.WriteString(line)
+		if line == "\n" {
+			break
+		}
+	}
+	events := parseStateEvents(t, body.String())
+	if len(events) != 1 || events[0].id != strconv.FormatInt(g.StateVersion, 10) {
+		t.Fatalf("network event = %+v, want state version %d; body:\n%s", events, g.StateVersion, body.String())
 	}
 }
 

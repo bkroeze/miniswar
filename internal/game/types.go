@@ -109,6 +109,7 @@ type UnitStats struct {
 
 type Game struct {
 	ID                  string               `json:"id"`
+	StateVersion        int64                `json:"stateVersion"`
 	Round               int                  `json:"round"`
 	ActivePlayer        int                  `json:"activePlayer"`
 	FirstPlayer         int                  `json:"firstPlayer"`
@@ -363,12 +364,47 @@ type LineOfSightResult struct {
 }
 
 type LegalAction struct {
-	Type               string         `json:"type"`
-	Targets            []ShootTarget  `json:"targets,omitempty"`
-	ActionTargets      []ActionTarget `json:"actionTargets,omitempty"`
-	RequiresPosition   bool           `json:"requiresPosition,omitempty"`
-	MaxDistanceMM      float64        `json:"maxDistanceMm,omitempty"`
-	MinEnemyDistanceMM float64        `json:"minEnemyDistanceMm,omitempty"`
+	Type               string            `json:"type"`
+	PlayerID           int               `json:"playerId,omitempty"`
+	UnitID             string            `json:"unitId,omitempty"`
+	Targets            []ShootTarget     `json:"targets,omitempty"`
+	ActionTargets      []ActionTarget    `json:"actionTargets,omitempty"`
+	Options            []ActionOption    `json:"options,omitempty"`
+	Parameters         []ActionParameter `json:"parameters,omitempty"`
+	RequiresPosition   bool              `json:"requiresPosition,omitempty"`
+	MaxDistanceMM      float64           `json:"maxDistanceMm,omitempty"`
+	MinEnemyDistanceMM float64           `json:"minEnemyDistanceMm,omitempty"`
+}
+
+// ActionOption is a directly submitable request plus any values the client must supply.
+type ActionOption struct {
+	ID         string            `json:"id"`
+	Label      string            `json:"label"`
+	Request    ActionRequest     `json:"request"`
+	Parameters []ActionParameter `json:"parameters,omitempty"`
+}
+
+// ActionParameter describes one value required to complete an ActionOption request.
+type ActionParameter struct {
+	Name             string   `json:"name"`
+	Type             string   `json:"type"`
+	Unit             string   `json:"unit,omitempty"`
+	Required         bool     `json:"required"`
+	Minimum          *float64 `json:"minimum,omitempty"`
+	ExclusiveMinimum bool     `json:"exclusiveMinimum,omitempty"`
+	Maximum          *float64 `json:"maximum,omitempty"`
+	Enum             []string `json:"enum,omitempty"`
+}
+
+// AgentDecision is the normalized next decision for a browser-free game client.
+type AgentDecision struct {
+	Kind     string         `json:"kind"`
+	PlayerID int            `json:"playerId,omitempty"`
+	UnitID   string         `json:"unitId,omitempty"`
+	Prompt   string         `json:"prompt"`
+	Method   string         `json:"method,omitempty"`
+	Endpoint string         `json:"endpoint,omitempty"`
+	Options  []ActionOption `json:"options,omitempty"`
 }
 
 // ActionTarget describes a target accepted by a targeted action.
@@ -465,13 +501,16 @@ type SnapshotRecord struct {
 }
 
 type APIResponse struct {
-	OK           bool          `json:"ok"`
-	Game         *Game         `json:"game,omitempty"`
-	Games        []GameSummary `json:"games,omitempty"`
-	Action       *ActionRecord `json:"action,omitempty"`
-	Roll         []int         `json:"roll,omitempty"`
-	LegalActions []string      `json:"legalActions,omitempty"`
-	// LegalActionDetails carries target data for actions that need structured choices, such as shooting.
+	OK           bool           `json:"ok"`
+	Game         *Game          `json:"game,omitempty"`
+	Games        []GameSummary  `json:"games,omitempty"`
+	Action       *ActionRecord  `json:"action,omitempty"`
+	Roll         []int          `json:"roll,omitempty"`
+	StateVersion int64          `json:"stateVersion,omitempty"`
+	Decision     *AgentDecision `json:"decision,omitempty"`
+	Preview      bool           `json:"preview,omitempty"`
+	LegalActions []string       `json:"legalActions,omitempty"`
+	// LegalActionDetails carries complete request options and constraints for automation clients.
 	LegalActionDetails []LegalAction `json:"legalActionDetails,omitempty"`
 	// ReadOnly marks historical step responses that clients should not mutate.
 	ReadOnly bool     `json:"readOnly,omitempty"`
@@ -481,6 +520,7 @@ type APIResponse struct {
 
 type GameSummary struct {
 	ID            string `json:"id"`
+	StateVersion  int64  `json:"stateVersion"`
 	CreatedAt     string `json:"createdAt"`
 	UpdatedAt     string `json:"updatedAt"`
 	Round         int    `json:"round"`
@@ -493,37 +533,41 @@ type GameSummary struct {
 }
 
 type ActivateRequest struct {
-	PlayerID int    `json:"playerId"`
-	UnitID   string `json:"unitId"`
+	ExpectedStateVersion int64  `json:"expectedStateVersion"`
+	PlayerID             int    `json:"playerId"`
+	UnitID               string `json:"unitId"`
 }
 
 type PlacementRequest struct {
-	PlayerID  int     `json:"playerId"`
-	UnitID    string  `json:"unitId"`
-	X         float64 `json:"x"`
-	Y         float64 `json:"y"`
-	FacingDeg *int    `json:"facingDeg,omitempty"`
+	ExpectedStateVersion int64   `json:"expectedStateVersion"`
+	PlayerID             int     `json:"playerId"`
+	UnitID               string  `json:"unitId"`
+	X                    float64 `json:"x"`
+	Y                    float64 `json:"y"`
+	FacingDeg            *int    `json:"facingDeg,omitempty"`
 }
 
 type ActionRequest struct {
-	PlayerID       int     `json:"playerId"`
-	UnitID         string  `json:"unitId"`
-	Type           string  `json:"type"`
-	Direction      string  `json:"direction,omitempty"`
-	DistanceMM     float64 `json:"distanceMm,omitempty"`
-	FacingDeg      int     `json:"facingDeg,omitempty"`
-	AnchorKey      string  `json:"anchorKey,omitempty"`
-	CombatChoice   string  `json:"combatChoice,omitempty"`
-	Choice         string  `json:"choice,omitempty"`
-	TargetUnitID   string  `json:"targetUnitId,omitempty"`
-	TargetMiniKey  string  `json:"targetMiniKey,omitempty"`
-	X              float64 `json:"x,omitempty"`
-	Y              float64 `json:"y,omitempty"`
-	UseIndirect    bool    `json:"useIndirect,omitempty"`
-	ShieldingLevel *int    `json:"shieldingLevel,omitempty"`
-	DieIndex       *int    `json:"dieIndex,omitempty"`
+	ExpectedStateVersion int64   `json:"expectedStateVersion"`
+	PlayerID             int     `json:"playerId"`
+	UnitID               string  `json:"unitId"`
+	Type                 string  `json:"type"`
+	Direction            string  `json:"direction,omitempty"`
+	DistanceMM           float64 `json:"distanceMm,omitempty"`
+	FacingDeg            int     `json:"facingDeg,omitempty"`
+	AnchorKey            string  `json:"anchorKey,omitempty"`
+	CombatChoice         string  `json:"combatChoice,omitempty"`
+	Choice               string  `json:"choice,omitempty"`
+	TargetUnitID         string  `json:"targetUnitId,omitempty"`
+	TargetMiniKey        string  `json:"targetMiniKey,omitempty"`
+	X                    float64 `json:"x,omitempty"`
+	Y                    float64 `json:"y,omitempty"`
+	UseIndirect          bool    `json:"useIndirect,omitempty"`
+	ShieldingLevel       *int    `json:"shieldingLevel,omitempty"`
+	DieIndex             *int    `json:"dieIndex,omitempty"`
 }
 
 type RewindRequest struct {
-	ActionIndex int `json:"actionIndex"`
+	ExpectedStateVersion int64 `json:"expectedStateVersion"`
+	ActionIndex          int   `json:"actionIndex"`
 }

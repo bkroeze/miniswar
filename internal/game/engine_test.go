@@ -3085,3 +3085,252 @@ func TestCombatWinnerChoiceResumesRemainingEngagements(t *testing.T) {
 		t.Fatalf("remaining combat feedback or activation settlement was lost: messages=%v game=%+v", rec.Messages, g)
 	}
 }
+
+func TestLegalActionDetailsPlacementContract(t *testing.T) {
+	engine := NewEngine(51)
+	g, err := engine.NewGame(Setup{
+		Player1: UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Name: "First"},
+		Player2: UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Name: "Second"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.ID = "placement-contract"
+	g.StateVersion = 41
+
+	detail := legalDetailByType(t, LegalActionDetails(g), ActionPlace)
+	if detail.PlayerID != g.ActivePlayer || detail.UnitID == "" || len(detail.Options) != 1 {
+		t.Fatalf("placement detail = %+v, want required active player/unit option", detail)
+	}
+	option := detail.Options[0]
+	if option.Request.Type != ActionPlace || option.Request.PlayerID != detail.PlayerID ||
+		option.Request.UnitID != detail.UnitID || option.Request.ExpectedStateVersion != 41 {
+		t.Fatalf("placement request is not directly submitable: %+v", option.Request)
+	}
+	x := actionParameterByName(t, option.Parameters, "x")
+	y := actionParameterByName(t, option.Parameters, "y")
+	facing := actionParameterByName(t, option.Parameters, "facingDeg")
+	if !x.Required || !y.Required || x.Minimum == nil || *x.Minimum != 0 || x.Maximum == nil || *x.Maximum != g.Battlemap.WidthMM ||
+		y.Minimum == nil || *y.Minimum != 0 || y.Maximum == nil || *y.Maximum != g.Battlemap.HeightMM {
+		t.Fatalf("placement coordinate constraints = x:%+v y:%+v", x, y)
+	}
+	if facing.Required || facing.Minimum == nil || *facing.Minimum != 0 || facing.Maximum == nil || *facing.Maximum != 359 {
+		t.Fatalf("placement facing constraints = %+v", facing)
+	}
+
+	decision := AgentDecisionForGame(g)
+	if decision.Kind != ActionPlace || decision.Method != "POST" || decision.Endpoint != "/api/games/placement-contract/placements" ||
+		decision.PlayerID != g.ActivePlayer || decision.UnitID != detail.UnitID || len(decision.Options) != 1 {
+		t.Fatalf("placement decision = %+v", decision)
+	}
+}
+
+func TestLegalActionDetailsActivationTargets(t *testing.T) {
+	ready := formationUnit("ready", 1, 100, 100, 0, 1)
+	ready.Name = "Ready"
+	used := formationUnit("used", 1, 150, 100, 0, 1)
+	used.LastActivatedRound = 3
+	broken := formationUnit("broken", 1, 200, 100, 0, 1)
+	broken.Broken = true
+	enemy := formationUnit("enemy", 2, 250, 100, 180, 1)
+	g := &Game{
+		ID: "activation-contract", StateVersion: 17, Round: 3, Phase: "awaiting_activation",
+		ActivePlayer: 1, Battlemap: Battlemaps()[0], Units: []Unit{ready, used, broken, enemy},
+	}
+
+	detail := legalDetailByType(t, LegalActionDetails(g), ActionActivate)
+	if len(detail.Options) != 1 || detail.Options[0].ID != "ready" {
+		t.Fatalf("activation options = %+v, want only ready", detail.Options)
+	}
+	request := detail.Options[0].Request
+	if request.Type != ActionActivate || request.PlayerID != 1 || request.UnitID != "ready" || request.ExpectedStateVersion != 17 {
+		t.Fatalf("activation request = %+v", request)
+	}
+	decision := AgentDecisionForGame(g)
+	if decision.Kind != ActionActivate || decision.Endpoint != "/api/games/activation-contract/activate" ||
+		decision.Method != "POST" || len(decision.Options) != 1 {
+		t.Fatalf("activation decision = %+v", decision)
+	}
+}
+
+func TestLegalActionDetailsOrdinaryActionParameters(t *testing.T) {
+	active := formationUnit("active", 1, 100, 300, 0, 2)
+	active.Name = "Active"
+	active.Minis[1].Removed = true
+	active.Special = []string{"Discorporate"}
+	enemy := formationUnit("enemy", 2, 100, 100, 180, 1)
+	g := &Game{
+		ID: "action-contract", StateVersion: 23, Round: 1, Phase: "activated", ActivePlayer: 1,
+		Battlemap: Battlemaps()[0], Units: []Unit{active, enemy},
+		CurrentActivation: &Activation{UnitID: "active", PlayerID: 1, Success: true, ActionsRemaining: 2, MovesTaken: 1},
+	}
+
+	move := legalDetailByType(t, LegalActionDetails(g), ActionMove)
+	forward := actionOptionByID(t, move.Options, "forward")
+	backward := actionOptionByID(t, move.Options, "backward")
+	if forward.Request.Direction != "forward" || backward.Request.Direction != "backward" {
+		t.Fatalf("move requests missing directions: forward=%+v backward=%+v", forward.Request, backward.Request)
+	}
+	forwardDistance := actionParameterByName(t, forward.Parameters, "distanceMm")
+	backwardDistance := actionParameterByName(t, backward.Parameters, "distanceMm")
+	if !forwardDistance.Required || !forwardDistance.ExclusiveMinimum || forwardDistance.Minimum == nil || *forwardDistance.Minimum != 0 ||
+		forwardDistance.Maximum == nil || *forwardDistance.Maximum != 50 ||
+		backwardDistance.Maximum == nil || *backwardDistance.Maximum != 25 {
+		t.Fatalf("current move limits = forward:%+v backward:%+v", forwardDistance, backwardDistance)
+	}
+
+	pivot := legalDetailByType(t, LegalActionDetails(g), ActionPivot)
+	if len(pivot.Options) != 1 || pivot.Options[0].Request.AnchorKey != active.Minis[0].Key {
+		t.Fatalf("pivot options should contain active mini anchors only: %+v", pivot.Options)
+	}
+	facing := actionParameterByName(t, pivot.Options[0].Parameters, "facingDeg")
+	if !facing.Required || facing.Maximum == nil || *facing.Maximum != 359 {
+		t.Fatalf("pivot facing parameter = %+v", facing)
+	}
+	for _, action := range []string{ActionAboutFace, ActionSkip} {
+		option := actionOptionByID(t, legalDetailByType(t, LegalActionDetails(g), action).Options, action)
+		if len(option.Parameters) != 0 || option.Request.Type != action || option.Request.ExpectedStateVersion != 23 {
+			t.Fatalf("%s option is not directly submitable: %+v", action, option)
+		}
+	}
+}
+
+func TestLegalActionDetailsTargetAndDiscorporateOptions(t *testing.T) {
+	g := shootingTestGame(t,
+		UnitSetup{
+			BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Name: "Shooter",
+			Stats: UnitStats{A: 6, D: 8, CD: 1, H: 1}, Equipment: []string{"Bow"},
+			Special: []string{"Indirect Fire", "Fire Breath", "Poisonous Breath", "Discorporate"},
+		},
+		UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Name: "Target", Stats: UnitStats{A: 5, D: 8, CD: 1, H: 1}},
+	)
+	g.StateVersion = 31
+
+	for _, action := range []string{ActionShoot, ActionFireBreath} {
+		detail := legalDetailByType(t, LegalActionDetails(g), action)
+		direct := actionOptionByID(t, detail.Options, "u2")
+		indirect := actionOptionByID(t, detail.Options, "u2-indirect")
+		if direct.Request.TargetUnitID != "u2" || direct.Request.UseIndirect ||
+			indirect.Request.TargetUnitID != "u2" || !indirect.Request.UseIndirect {
+			t.Fatalf("%s target variants = direct:%+v indirect:%+v", action, direct.Request, indirect.Request)
+		}
+	}
+	poison := legalDetailByType(t, LegalActionDetails(g), ActionPoisonousBreath)
+	if len(poison.Options) != 1 || poison.Options[0].Request.TargetUnitID != "u2" || poison.Options[0].Request.UseIndirect {
+		t.Fatalf("poison target options = %+v", poison.Options)
+	}
+	discorporate := actionOptionByID(t, legalDetailByType(t, LegalActionDetails(g), ActionDiscorporate).Options, ActionDiscorporate)
+	for _, name := range []string{"x", "y", "facingDeg"} {
+		if parameter := actionParameterByName(t, discorporate.Parameters, name); !parameter.Required {
+			t.Fatalf("Discorporate parameter %s is not required: %+v", name, parameter)
+		}
+	}
+	for _, detail := range LegalActionDetails(g) {
+		for _, option := range detail.Options {
+			if option.Request.ExpectedStateVersion != 31 {
+				t.Fatalf("%s option state version = %d, want 31", detail.Type, option.Request.ExpectedStateVersion)
+			}
+		}
+	}
+}
+
+func TestLegalActionDetailsGenericPendingChoice(t *testing.T) {
+	dieIndex := 2
+	g := &Game{
+		ID: "choice-contract", StateVersion: 55, Phase: "pending_choice",
+		PendingChoice: &PendingChoice{
+			Kind: "champion", PlayerID: 2, UnitID: "unit", Prompt: "Choose the champion die.",
+			Options: []ChoiceOption{{ID: "reroll", Label: "Reroll", DieIndex: &dieIndex}, {ID: ChoiceDecline, Label: "Decline"}},
+		},
+	}
+	detail := legalDetailByType(t, LegalActionDetails(g), ActionResolveChoice)
+	if len(detail.Options) != 2 {
+		t.Fatalf("pending choice options = %+v", detail.Options)
+	}
+	for _, want := range []string{"reroll", ChoiceDecline} {
+		option := actionOptionByID(t, detail.Options, want)
+		if option.Request.Type != ActionResolveChoice || option.Request.Choice != want ||
+			option.Request.PlayerID != 2 || option.Request.UnitID != "unit" || option.Request.ExpectedStateVersion != 55 {
+			t.Fatalf("pending option %q request = %+v", want, option.Request)
+		}
+	}
+	decision := AgentDecisionForGame(g)
+	if decision.Kind != ActionResolveChoice || decision.Prompt != g.PendingChoice.Prompt ||
+		decision.Endpoint != "/api/games/choice-contract/actions" || decision.Method != "POST" {
+		t.Fatalf("pending choice decision = %+v", decision)
+	}
+}
+
+func TestLegalActionDetailsCombatPushbackChoice(t *testing.T) {
+	g := combatChoiceGame()
+	g.ID = "combat-contract"
+	g.StateVersion = 89
+	detail := legalDetailByType(t, LegalActionDetails(g), ActionCombatPushback)
+	if len(detail.Options) != len(g.PendingCombatChoice.Choices) {
+		t.Fatalf("combat options = %+v", detail.Options)
+	}
+	pushback := actionOptionByID(t, detail.Options, CombatChoicePushback150)
+	distance := actionParameterByName(t, pushback.Parameters, "distanceMm")
+	if !distance.Required || !distance.ExclusiveMinimum || distance.Minimum == nil || *distance.Minimum != 0 ||
+		distance.Maximum == nil || *distance.Maximum != 150 {
+		t.Fatalf("pushback distance constraint = %+v", distance)
+	}
+	for _, option := range detail.Options {
+		if option.Request.Type != ActionCombatPushback || option.Request.CombatChoice != option.ID ||
+			option.Request.PlayerID != g.PendingCombatChoice.WinningPlayerID ||
+			option.Request.UnitID != g.PendingCombatChoice.WinningUnitID || option.Request.ExpectedStateVersion != 89 {
+			t.Fatalf("combat option request = %+v", option.Request)
+		}
+		if option.ID != CombatChoicePushback150 && len(option.Parameters) != 0 {
+			t.Fatalf("combat option %q unexpectedly needs parameters: %+v", option.ID, option.Parameters)
+		}
+	}
+	decision := AgentDecisionForGame(g)
+	if decision.Kind != ActionCombatPushback || decision.Endpoint != "/api/games/combat-contract/actions" ||
+		decision.Method != "POST" || decision.PlayerID != g.PendingCombatChoice.WinningPlayerID ||
+		decision.UnitID != g.PendingCombatChoice.WinningUnitID {
+		t.Fatalf("combat decision = %+v", decision)
+	}
+}
+
+func TestAgentDecisionForCompleteGame(t *testing.T) {
+	g := &Game{ID: "complete-contract", StateVersion: 144, Phase: "complete", WinnerPlayerID: 1}
+	decision := AgentDecisionForGame(g)
+	if decision.Kind != "complete" || decision.Prompt == "" || decision.Method != "" || decision.Endpoint != "" ||
+		len(decision.Options) != 0 || len(LegalActionDetails(g)) != 0 {
+		t.Fatalf("complete decision = %+v", decision)
+	}
+}
+
+func legalDetailByType(t *testing.T, details []LegalAction, action string) LegalAction {
+	t.Helper()
+	for _, detail := range details {
+		if detail.Type == action {
+			return detail
+		}
+	}
+	t.Fatalf("legal action %q not found in %+v", action, details)
+	return LegalAction{}
+}
+
+func actionOptionByID(t *testing.T, options []ActionOption, id string) ActionOption {
+	t.Helper()
+	for _, option := range options {
+		if option.ID == id {
+			return option
+		}
+	}
+	t.Fatalf("action option %q not found in %+v", id, options)
+	return ActionOption{}
+}
+
+func actionParameterByName(t *testing.T, parameters []ActionParameter, name string) ActionParameter {
+	t.Helper()
+	for _, parameter := range parameters {
+		if parameter.Name == name {
+			return parameter
+		}
+	}
+	t.Fatalf("action parameter %q not found in %+v", name, parameters)
+	return ActionParameter{}
+}

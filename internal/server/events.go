@@ -1,0 +1,176 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"miniswar/internal/game"
+)
+
+const gameEventHeartbeatInterval = 15 * time.Second
+
+type gameEvent struct {
+	stateVersion int64
+	data         []byte
+}
+
+type gameEventHub struct {
+	mu          sync.Mutex
+	subscribers map[string]map[chan gameEvent]struct{}
+}
+
+func newGameEventHub() *gameEventHub {
+	return &gameEventHub{subscribers: make(map[string]map[chan gameEvent]struct{})}
+}
+
+func (h *gameEventHub) subscribe(gameID string) (<-chan gameEvent, func()) {
+	updates := make(chan gameEvent, 1)
+
+	h.mu.Lock()
+	gameSubscribers := h.subscribers[gameID]
+	if gameSubscribers == nil {
+		gameSubscribers = make(map[chan gameEvent]struct{})
+		h.subscribers[gameID] = gameSubscribers
+	}
+	gameSubscribers[updates] = struct{}{}
+	h.mu.Unlock()
+
+	var once sync.Once
+	unsubscribe := func() {
+		once.Do(func() {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			gameSubscribers := h.subscribers[gameID]
+			delete(gameSubscribers, updates)
+			if len(gameSubscribers) == 0 {
+				delete(h.subscribers, gameID)
+			}
+		})
+	}
+	return updates, unsubscribe
+}
+
+func (h *gameEventHub) publish(gameID string, event gameEvent) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	for updates := range h.subscribers[gameID] {
+		select {
+		case updates <- event:
+			continue
+		default:
+		}
+
+		// A subscriber only needs the newest persisted state. Replace an unread
+		// event instead of making the mutation request wait for a slow client.
+		select {
+		case <-updates:
+		default:
+		}
+		select {
+		case updates <- event:
+		default:
+		}
+	}
+}
+
+func (s *Server) publishGame(g *game.Game) {
+	if s.events == nil || g == nil {
+		return
+	}
+	data, err := json.Marshal(gameResponse(g, nil, nil, nil))
+	if err != nil {
+		return
+	}
+	s.events.publish(g.ID, gameEvent{stateVersion: g.StateVersion, data: data})
+}
+
+func (s *Server) gameEvents(w http.ResponseWriter, r *http.Request) {
+	gameID := r.PathValue("id")
+	updates, unsubscribe := s.events.subscribe(gameID)
+	defer unsubscribe()
+
+	g, err := s.store.GetGame(gameID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err)
+		return
+	}
+	current, err := eventForGame(g)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeErrorMessage(w, http.StatusInternalServerError, "streaming is not supported")
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.WriteHeader(http.StatusOK)
+
+	lastVersion := lastEventVersion(r.Header.Get("Last-Event-ID"))
+	if current.stateVersion > lastVersion {
+		if err := writeGameEvent(w, current); err != nil {
+			return
+		}
+		flusher.Flush()
+		lastVersion = current.stateVersion
+	} else {
+		// Commit the response headers even when the initial state is suppressed.
+		flusher.Flush()
+	}
+
+	heartbeat := time.NewTicker(gameEventHeartbeatInterval)
+	defer heartbeat.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case event := <-updates:
+			if event.stateVersion <= lastVersion {
+				continue
+			}
+			if err := writeGameEvent(w, event); err != nil {
+				return
+			}
+			flusher.Flush()
+			lastVersion = event.stateVersion
+		case <-heartbeat.C:
+			if _, err := fmt.Fprint(w, ": heartbeat\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
+}
+
+func eventForGame(g *game.Game) (gameEvent, error) {
+	data, err := json.Marshal(gameResponse(g, nil, nil, nil))
+	if err != nil {
+		return gameEvent{}, err
+	}
+	return gameEvent{stateVersion: g.StateVersion, data: data}, nil
+}
+
+func lastEventVersion(id string) int64 {
+	version, err := strconv.ParseInt(strings.TrimSpace(id), 10, 64)
+	if err != nil || version < 0 {
+		return 0
+	}
+	return version
+}
+
+func writeGameEvent(w http.ResponseWriter, event gameEvent) error {
+	_, err := fmt.Fprintf(w, "event: state\nid: %d\ndata: %s\n\n", event.stateVersion, event.data)
+	return err
+}

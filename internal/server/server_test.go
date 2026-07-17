@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -1760,6 +1761,29 @@ func TestArmyAPIMissingReferencesReturnClientErrors(t *testing.T) {
 
 func request(t *testing.T, handler http.Handler, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if method == http.MethodPost && len(parts) == 4 && parts[0] == "api" && parts[1] == "games" &&
+		slices.Contains([]string{"placements", "activate", "actions", "rewind", "preview"}, parts[3]) {
+		var payload map[string]any
+		if json.Unmarshal([]byte(body), &payload) == nil {
+			if _, supplied := payload["expectedStateVersion"]; !supplied {
+				current := rawRequest(handler, http.MethodGet, "/api/games/"+parts[2], "")
+				if current.Code == http.StatusOK {
+					var response game.APIResponse
+					if json.Unmarshal(current.Body.Bytes(), &response) == nil {
+						payload["expectedStateVersion"] = response.StateVersion
+						if encoded, err := json.Marshal(payload); err == nil {
+							body = string(encoded)
+						}
+					}
+				}
+			}
+		}
+	}
+	return rawRequest(handler, method, path, body)
+}
+
+func rawRequest(handler http.Handler, method, path, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	res := httptest.NewRecorder()

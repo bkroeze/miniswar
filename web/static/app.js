@@ -564,11 +564,23 @@ function createMiniswarApp() {
     },
 
     async api(path, options = {}) {
+      const request = { ...options };
+      const method = String(request.method || "GET").toUpperCase();
+      const gameMutation = /^\/api\/games\/[^/]+\/(placements|activate|actions|rewind)$/.test(path);
+      if (this.game && gameMutation && method === "POST" && request.body) {
+        const body = JSON.parse(request.body);
+        if (!body.expectedStateVersion) body.expectedStateVersion = this.game.stateVersion;
+        request.body = JSON.stringify(body);
+      }
       const response = await fetch(path, {
         headers: { "Content-Type": "application/json" },
-        ...options,
+        ...request,
       });
-      return await response.json();
+      const payload = await response.json();
+      if (response.status === 409 && payload.game) {
+        await this.setGameFromResponse(payload);
+      }
+      return payload;
     },
 
     activePlayerUnit() {

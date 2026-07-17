@@ -27,8 +27,16 @@ func TestIndexIncludesVersionAndCopyright(t *testing.T) {
 	if res.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", res.Code, res.Body.String())
 	}
+	if got := res.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", got)
+	}
 	body := res.Body.String()
-	for _, want := range []string{"Version " + version.Display(), "Copyright (c) 2026 Bruce Kroeze"} {
+	for _, want := range []string{
+		"Version " + version.Display(),
+		"Copyright (c) 2026 Bruce Kroeze",
+		`/static/app.css?v=`,
+		`/static/app.js?v=`,
+	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("index missing %q in body:\n%s", want, body)
 		}

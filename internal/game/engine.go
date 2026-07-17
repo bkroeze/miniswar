@@ -2300,19 +2300,16 @@ func commanderForUnit(unit Unit) (Mini, int, bool) {
 }
 
 func activationTarget(unit Unit) int {
-	target := 0
-	foundCommander := false
 	for _, mini := range unit.Minis {
-		if mini.Removed || miniHealth(unit, mini) <= 0 || miniAbilityLevel(mini, "Command") <= 0 {
+		if !mini.IsOfficer || mini.Removed || miniHealth(unit, mini) <= 0 {
 			continue
 		}
-		if !foundCommander || mini.Stats.A > target {
-			target = mini.Stats.A
-			foundCommander = true
+		if mini.IsAttachment &&
+			(miniAbilityLevel(mini, "Command") > 0 || miniHasAbility(mini, "Champion")) &&
+			mini.Stats.A > 0 {
+			return mini.Stats.A
 		}
-	}
-	if foundCommander && target > 0 {
-		return target
+		break
 	}
 	return unit.ActivationNumber
 }

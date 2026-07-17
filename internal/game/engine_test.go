@@ -2183,6 +2183,112 @@ func TestAttachedProfilesOfficerElectionAndExactAbilityParsing(t *testing.T) {
 	}
 }
 
+func activationOfficerTestGame(t *testing.T, attachment MiniSetup) *Game {
+	t.Helper()
+	g, err := NewEngine(1).NewGame(Setup{
+		Player1: UnitSetup{
+			BaseWidthMM: 25,
+			BaseDepthMM: 25,
+			Count:       2,
+			Name:        "Guard",
+			Stats:       UnitStats{A: 7, D: 8, CD: 1, H: 1},
+			Attachments: []MiniSetup{attachment},
+		},
+		Player2: UnitSetup{
+			BaseWidthMM: 25,
+			BaseDepthMM: 25,
+			Count:       1,
+			Stats:       UnitStats{A: 5, D: 8, CD: 1, H: 1},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return g
+}
+
+func TestActivationTargetUsesElectedChampionOfficer(t *testing.T) {
+	g := activationOfficerTestGame(t, MiniSetup{
+		Name:    "Hero",
+		Stats:   UnitStats{A: 2, D: 9, CD: 2, H: 1, Pts: 50},
+		Special: []string{"Champion"},
+	})
+
+	unit := g.Units[0]
+	if got := activationTarget(unit); got != 2 {
+		t.Fatalf("activation target = %d, want elected Champion A 2", got)
+	}
+	if officer := unit.Minis[2]; !officer.IsOfficer || !officer.IsAttachment {
+		t.Fatalf("Champion was not elected as attached officer: %+v", officer)
+	}
+}
+
+func TestActivationTargetUsesElectedCommanderOfficer(t *testing.T) {
+	g := activationOfficerTestGame(t, MiniSetup{
+		Name:    "Captain",
+		Stats:   UnitStats{A: 3, D: 9, CD: 2, H: 1, Pts: 50},
+		Special: []string{"Command (2)"},
+	})
+
+	unit := g.Units[0]
+	if got := activationTarget(unit); got != 3 {
+		t.Fatalf("activation target = %d, want elected Commander A 3", got)
+	}
+	if officer := unit.Minis[2]; !officer.IsOfficer || !officer.IsAttachment {
+		t.Fatalf("Commander was not elected as attached officer: %+v", officer)
+	}
+}
+
+func TestActivationTargetFallsBackAfterOfficerDeathAndTemporaryPromotion(t *testing.T) {
+	g := activationOfficerTestGame(t, MiniSetup{
+		Name:    "Captain",
+		Stats:   UnitStats{A: 2, D: 9, CD: 2, H: 1, Pts: 50},
+		Special: []string{"Command (1)"},
+	})
+	unit := &g.Units[0]
+
+	hits := applyHitsToOfficer(unit, 1)
+	if len(hits.Casualties) != 1 || !hits.Casualties[0].OfficerDied {
+		t.Fatalf("expected Commander death, got %+v", hits)
+	}
+	if got := activationTarget(*unit); got != unit.ActivationNumber || got != 7 {
+		t.Fatalf("activation target after promotion = %d, want base %d", got, unit.ActivationNumber)
+	}
+	promoted := hits.Casualties[0].PromotedOfficerMiniKey
+	if promoted == "" {
+		t.Fatal("expected a temporary officer promotion")
+	}
+	for _, mini := range unit.Minis {
+		if mini.Key == promoted && (!mini.IsOfficer || !mini.IsTemporaryOfficer) {
+			t.Fatalf("promoted mini is not the temporary officer: %+v", mini)
+		}
+	}
+	if got := activationDiceCount(g, *unit); got != 1 {
+		t.Fatalf("activation dice after one officer death = %d, want 1", got)
+	}
+}
+
+func TestActivationTargetIgnoresUnrelatedCharacterMini(t *testing.T) {
+	g := activationOfficerTestGame(t, MiniSetup{
+		Name:    "Hero",
+		Stats:   UnitStats{A: 3, D: 9, CD: 2, H: 1, Pts: 50},
+		Special: []string{"Champion"},
+	})
+	unit := g.Units[0]
+	unrelated := unit.Minis[0]
+	unrelated.Key = "unrelated-commander"
+	unrelated.IsOfficer = false
+	unrelated.IsAttachment = true
+	unrelated.Name = "Visiting Commander"
+	unrelated.Stats = UnitStats{A: 1, D: 9, CD: 2, H: 1, Pts: 100}
+	unrelated.Special = []string{"Command (3)"}
+	unit.Minis = append(unit.Minis, unrelated)
+
+	if got := activationTarget(unit); got != 3 {
+		t.Fatalf("activation target = %d, want elected Champion A 3", got)
+	}
+}
+
 func TestCommanderAuraCommandChainMonsterExclusionAndOfficerDeath(t *testing.T) {
 	engine := NewEngine(12)
 	g, err := engine.NewGame(Setup{

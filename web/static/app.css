@@ -18,6 +18,16 @@
   --temporary-officer-fill: #e9dcc2;
   --poisoned-fill: #d6e2bd;
   --officer-penalty-shadow: rgba(163, 63, 54, 0.78);
+  --surface-subtle: #eee6d7;
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --font-size-xs: 0.8rem;
+  --tracking-wide: 0.08em;
 }
 
 * {
@@ -359,6 +369,34 @@ h3 {
 
 .unit-detail-list dd {
   margin: 0;
+}
+
+.assigned-officer-statblock {
+  display: grid;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border-strong);
+}
+
+.assigned-officer-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.assigned-officer-heading > strong,
+.assigned-officer-kicker {
+  color: var(--accent);
+}
+
+.assigned-officer-kicker {
+  margin-bottom: var(--space-1);
+  font-size: var(--font-size-xs);
+  font-weight: 700;
+  letter-spacing: var(--tracking-wide);
+  text-transform: uppercase;
 }
 
 .setup-grid {
@@ -777,8 +815,7 @@ label {
 .action-hint,
 .legal-actions span,
 .legal-actions small,
-.discorporate-controls small,
-.mini-profiles span {
+.discorporate-controls small {
   color: var(--muted);
 }
 
@@ -796,16 +833,14 @@ label {
   margin-bottom: 0;
 }
 
-.legal-actions,
-.mini-profiles {
+.legal-actions {
   display: grid;
   gap: 0.45rem;
   margin: 0;
   padding-left: 1.2rem;
 }
 
-.legal-actions li,
-.mini-profiles li {
+.legal-actions li {
   display: grid;
   gap: 0.15rem;
 }
@@ -852,10 +887,15 @@ label {
   justify-self: start;
 }
 
-.history code {
-  flex-basis: 100%;
+.history-entry {
+  display: grid;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.history-summary {
+  margin: 0;
   overflow-wrap: anywhere;
-  white-space: pre-wrap;
 }
 
 .messages,
@@ -1192,19 +1232,99 @@ label {
   gap: 0.75rem;
 }
 
-.roster-units li {
+.roster-units > li {
   display: grid;
-  gap: 0.55rem;
-  padding: 0.75rem;
+  gap: var(--space-2);
+  padding: var(--space-3);
   border: 1px solid var(--line);
-  border-radius: 8px;
-  background: #fffdf8;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.roster-line {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.roster-display-group.officer-unit-group {
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+  border-color: var(--border-strong);
+}
+
+.officer-unit-group .roster-line {
+  padding: var(--space-3);
+}
+
+.assigned-officer-line {
+  border-top: 1px solid var(--border-strong);
+  background: var(--paper);
+}
+
+.officer-label {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+  color: var(--accent);
+  font-size: var(--font-size-xs);
+  font-weight: 700;
+  letter-spacing: var(--tracking-wide);
+  text-transform: uppercase;
+}
+
+.roster-line-heading {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.roster-line-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.officer-assignment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.join-unit-panel {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-left: var(--space-1) solid var(--accent);
+  background: var(--surface-subtle);
+}
+
+.join-unit-panel > p,
+.join-unit-targets small {
+  color: var(--muted);
+}
+
+.join-unit-targets {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.join-unit-targets button {
+  display: grid;
+  justify-self: stretch;
+  gap: var(--space-1);
+  width: 100%;
+  text-align: left;
+}
+
+.join-unit-empty {
+  font-style: italic;
 }
 
 .roster-units button {
   justify-self: start;
   padding: 0.35rem 0.55rem;
-  background: #fffdf8;
+  background: var(--surface);
   color: var(--ink);
   border-color: var(--line);
 }

@@ -28,7 +28,8 @@ type Server struct {
 }
 
 type indexPageData struct {
-	Version string
+	Version      string
+	AssetVersion string
 }
 
 func New(store *store.Store, engine *game.Engine) *Server {
@@ -97,7 +98,11 @@ func (s *Server) healthcheck(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = s.indexTmpl.Execute(w, indexPageData{Version: version.Display()})
+	w.Header().Set("Cache-Control", "no-store")
+	_ = s.indexTmpl.Execute(w, indexPageData{
+		Version:      version.Display(),
+		AssetVersion: strconv.FormatInt(s.startedAt.UnixNano(), 10),
+	})
 }
 
 func (s *Server) armiesPage(w http.ResponseWriter, r *http.Request) {

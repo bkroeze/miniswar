@@ -109,34 +109,78 @@
         <button type="button" x-show="mode === 'template'" @click="createArmyFromSelected()">Create Roster From Template</button>
 
         <ol class="roster-units">
-          <template x-for="line in selected.units || []" :key="line.id">
-            <li>
-              <div>
-                <strong x-text="line.catalogUnit.unitName"></strong>
-                <small x-text="`${lineCountLabel(line)} · ${line.catalogUnit.pts} pts each · ${linePoints(line)} pts total · ${line.catalogUnit.base}`"></small>
-                <small class="attachment-status" x-show="attachmentKind(line)" x-text="attachmentStatusLabel(line)"></small>
-              </div>
-              <label x-show="mode === 'template'">Default Moniker
-                <input x-model="line.defaultMoniker" @change="saveLine(line)">
-              </label>
-              <label x-show="mode === 'army'">Moniker
-                <input x-model="line.moniker" @change="saveLine(line)">
-              </label>
-              <label x-show="attachmentKind(line)"><span x-text="`${attachmentKind(line)} attachment`"></span>
-                <select x-model="line.attachedToUnitId" x-effect="$nextTick(() => { $el.value = line.attachedToUnitId || '' })" @change="line.miniCount = line.attachedToUnitId ? 1 : line.miniCount; saveLine(line)">
-                  <option value="">Standalone unit</option>
-                  <template x-for="parent in attachmentParentOptions(line)" :key="parent.id">
-                    <option :value="parent.id" x-text="`${lineDisplayName(parent)} · ${parent.catalogUnit.nation} · ${parent.id}`"></option>
-                  </template>
-                </select>
-              </label>
-              <label>Figures
-                <input type="number" min="1" :max="line.attachedToUnitId ? 1 : null" :disabled="Boolean(line.attachedToUnitId)" x-model.number="line.miniCount" @input="syncSelectedListSummary()" @change="saveLine(line)">
-              </label>
-              <label x-show="mode === 'army'">HP
-                <input type="number" min="0" :max="line.maxHealth" x-model.number="line.currentHealth" @change="saveLine(line)">
-              </label>
-              <button type="button" @click="removeLine(line)">Remove</button>
+          <template x-for="group in rosterDisplayGroups()" :key="group.id">
+            <li class="roster-display-group" :class="{ 'officer-unit-group': group.officer }" :id="`roster-group-${group.parent.id}`">
+              <article class="roster-line" :id="`roster-line-${group.parent.id}`" :aria-labelledby="`roster-line-name-${group.parent.id}`">
+                <div class="roster-line-heading">
+                  <strong :id="`roster-line-name-${group.parent.id}`" x-text="group.parent.catalogUnit.unitName"></strong>
+                  <small x-text="`${lineCountLabel(group.parent)} · ${group.parent.catalogUnit.pts} pts each · ${linePoints(group.parent)} pts total · ${group.parent.catalogUnit.base} · ${group.parent.id}`"></small>
+                  <small class="attachment-status" x-show="attachmentKind(group.parent)" x-text="attachmentStatusLabel(group.parent)"></small>
+                </div>
+                <label x-show="mode === 'template'" :for="`default-moniker-${group.parent.id}`">Default Moniker
+                  <input :id="`default-moniker-${group.parent.id}`" x-model="group.parent.defaultMoniker" @change="saveLine(group.parent)">
+                </label>
+                <label x-show="mode === 'army'" :for="`moniker-${group.parent.id}`">Moniker
+                  <input :id="`moniker-${group.parent.id}`" x-model="group.parent.moniker" @change="saveLine(group.parent)">
+                </label>
+                <div class="officer-assignment-actions" x-show="attachmentKind(group.parent)">
+                  <button type="button" x-show="!group.parent.attachedToUnitId" @click="toggleJoinUnit(group.parent)" :aria-expanded="(joiningUnitId === group.parent.id).toString()" :aria-controls="`join-targets-${group.parent.id}`" :aria-label="`Join ${lineDisplayName(group.parent)} to a unit`">Join Unit</button>
+                  <button type="button" x-show="group.parent.attachedToUnitId" @click="leaveUnit(group.parent)" :aria-label="`Remove ${lineDisplayName(group.parent)} from its unit`">Leave Unit</button>
+                </div>
+                <section class="join-unit-panel" x-show="joiningUnitId === group.parent.id" x-cloak :id="`join-targets-${group.parent.id}`" :aria-labelledby="`join-targets-title-${group.parent.id}`">
+                  <h3 :id="`join-targets-title-${group.parent.id}`">Choose a unit</h3>
+                  <p>Select one eligible unit for this <span x-text="attachmentKind(group.parent)"></span>.</p>
+                  <div class="join-unit-targets">
+                    <template x-for="target in attachmentParentOptions(group.parent)" :key="target.id">
+                      <button type="button" @click="joinUnit(group.parent, target)" :aria-label="`Join ${lineDisplayName(group.parent)} to ${lineDisplayName(target)}, ${target.id}`">
+                        <strong x-text="lineDisplayName(target)"></strong>
+                        <small x-text="`${target.catalogUnit.unitName} · ${target.catalogUnit.race || target.catalogUnit.nation} · ${target.id}`"></small>
+                      </button>
+                    </template>
+                  </div>
+                  <p class="join-unit-empty" x-show="attachmentParentOptions(group.parent).length === 0">No eligible units. Add an unattached non-character unit with room for one officer.</p>
+                </section>
+                <div class="roster-line-fields">
+                  <label :for="`figures-${group.parent.id}`">Figures
+                    <input :id="`figures-${group.parent.id}`" type="number" min="1" :max="group.parent.attachedToUnitId ? 1 : null" :disabled="Boolean(group.parent.attachedToUnitId)" x-model.number="group.parent.miniCount" @input="syncSelectedListSummary()" @change="saveLine(group.parent)">
+                  </label>
+                  <label x-show="mode === 'army'" :for="`health-${group.parent.id}`">HP
+                    <input :id="`health-${group.parent.id}`" type="number" min="0" :max="group.parent.maxHealth" x-model.number="group.parent.currentHealth" @change="saveLine(group.parent)">
+                  </label>
+                </div>
+                <button class="remove-line-button" type="button" @click="removeLine(group.parent)" :aria-label="`Remove ${lineDisplayName(group.parent)} from this ${mode === 'template' ? 'template' : 'roster'}`">Remove</button>
+              </article>
+              <template x-if="group.officer">
+                <article class="roster-line assigned-officer-line" :id="`roster-line-${group.officer.id}`" :aria-labelledby="`roster-line-name-${group.officer.id}`">
+                  <p class="officer-label">
+                    <span>Officer</span>
+                    <span x-text="attachmentKind(group.officer)"></span>
+                  </p>
+                  <div class="roster-line-heading">
+                    <strong :id="`roster-line-name-${group.officer.id}`" x-text="group.officer.catalogUnit.unitName"></strong>
+                    <small x-text="`${lineCountLabel(group.officer)} · ${group.officer.catalogUnit.pts} pts each · ${linePoints(group.officer)} pts total · ${group.officer.catalogUnit.base} · ${group.officer.id}`"></small>
+                    <small class="attachment-status" x-text="attachmentStatusLabel(group.officer)"></small>
+                  </div>
+                  <label x-show="mode === 'template'" :for="`default-moniker-${group.officer.id}`">Default Moniker
+                    <input :id="`default-moniker-${group.officer.id}`" x-model="group.officer.defaultMoniker" @change="saveLine(group.officer)">
+                  </label>
+                  <label x-show="mode === 'army'" :for="`moniker-${group.officer.id}`">Moniker
+                    <input :id="`moniker-${group.officer.id}`" x-model="group.officer.moniker" @change="saveLine(group.officer)">
+                  </label>
+                  <div class="officer-assignment-actions">
+                    <button type="button" @click="leaveUnit(group.officer)" :aria-label="`Remove ${lineDisplayName(group.officer)} from its unit`">Leave Unit</button>
+                  </div>
+                  <div class="roster-line-fields">
+                    <label :for="`figures-${group.officer.id}`">Figures
+                      <input :id="`figures-${group.officer.id}`" type="number" min="1" max="1" disabled x-model.number="group.officer.miniCount">
+                    </label>
+                    <label x-show="mode === 'army'" :for="`health-${group.officer.id}`">HP
+                      <input :id="`health-${group.officer.id}`" type="number" min="0" :max="group.officer.maxHealth" x-model.number="group.officer.currentHealth" @change="saveLine(group.officer)">
+                    </label>
+                  </div>
+                  <button class="remove-line-button" type="button" @click="removeLine(group.officer)" :aria-label="`Remove ${lineDisplayName(group.officer)} from this ${mode === 'template' ? 'template' : 'roster'}`">Remove</button>
+                </article>
+              </template>
             </li>
           </template>
         </ol>

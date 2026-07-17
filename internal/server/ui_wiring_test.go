@@ -51,10 +51,14 @@ func TestSpecialRuleUIBindings(t *testing.T) {
 			`x-model.number="discorporate.y"`,
 			`:max="battlemapWidth()"`,
 			`:max="battlemapHeight()"`,
+			`assignedOfficerProfile(detailUnit())`,
+			`class="assigned-officer-statblock"`,
 		},
 		"web/templates/armies.html": {
-			`x-model="line.attachedToUnitId"`,
-			`attachmentParentOptions(line)`,
+			`rosterDisplayGroups()`,
+			`@click="toggleJoinUnit(group.parent)"`,
+			`@click="joinUnit(group.parent, target)"`,
+			`@click="leaveUnit(group.officer)"`,
 		},
 		"web/templates/battlemaps.html": {
 			`<option value="water">`,
@@ -63,6 +67,10 @@ func TestSpecialRuleUIBindings(t *testing.T) {
 		"web/static/app.js": {
 			`type: "resolve_choice"`,
 			`attachedToUnitId: line.attachedToUnitId || null`,
+			`miniCount: this.attachmentKind({ catalogUnit: unit }) ? 1 : undefined`,
+			`line.miniCount = 1`,
+			`this.effectiveActivationNumber(unit)`,
+			`this.miniOfficerMarker(unit, mini)`,
 			`action?.actionTargets`,
 			`target.canUseIndirect`,
 			`candidate.catalogUnit?.race || candidate.catalogUnit?.nation`,
@@ -85,10 +93,10 @@ func TestSpecialRuleUIBehaviorOrdering(t *testing.T) {
 	appJS := mustReadFile(t, filepath.Join(root, "web/static/app.js"))
 
 	attachmentKind := appMethodSource(t, appJS, "attachmentKind(line)")
-	command := strings.Index(attachmentKind, `return "Command"`)
+	commander := strings.Index(attachmentKind, `return "Commander"`)
 	champion := strings.Index(attachmentKind, `return "Champion"`)
-	if command < 0 || champion < 0 || command > champion {
-		t.Errorf("attachmentKind must give Command precedence over Champion; source:\n%s", attachmentKind)
+	if commander < 0 || champion < 0 || commander > champion {
+		t.Errorf("attachmentKind must give Commander precedence over Champion; source:\n%s", attachmentKind)
 	}
 
 	setGameFromResponse := appMethodSource(t, appJS, "async setGameFromResponse(response, options = {})")
@@ -97,6 +105,113 @@ func TestSpecialRuleUIBehaviorOrdering(t *testing.T) {
 	renderOverlays := strings.Index(setGameFromResponse, "this.renderOverlays();")
 	if legalDetails < 0 || setGame < legalDetails || renderOverlays < setGame {
 		t.Errorf("setGameFromResponse must refresh overlays after applying legal action details and the game; source:\n%s", setGameFromResponse)
+	}
+}
+
+func TestOfficerAssignmentUIBehavior(t *testing.T) {
+	root := repoRoot(t)
+	appJS := mustReadFile(t, filepath.Join(root, "web/static/app.js"))
+
+	eligibleParents := appMethodSource(t, appJS, "attachmentParentOptions(line)")
+	for _, requirement := range []string{
+		"candidate.attachedToUnitId",
+		"this.attachmentKind(candidate)",
+		"officer.attachedToUnitId === candidate.id",
+		"Number(candidate.miniCount || 0) + 1 > maxFigures",
+	} {
+		if !strings.Contains(eligibleParents, requirement) {
+			t.Errorf("attachmentParentOptions must reject ineligible parent lines using %q; source:\n%s", requirement, eligibleParents)
+		}
+	}
+
+	join := appMethodSource(t, appJS, "async joinUnit(line, parent)")
+	joinCount := strings.Index(join, "line.miniCount = 1")
+	joinLink := strings.Index(join, "line.attachedToUnitId = parent.id")
+	joinSave := strings.Index(join, "await this.saveLine")
+	if joinCount < 0 || joinLink < joinCount || joinSave < joinLink {
+		t.Errorf("joinUnit must set count one, link the parent, then persist; source:\n%s", join)
+	}
+
+	leave := appMethodSource(t, appJS, "async leaveUnit(line)")
+	leaveCount := strings.Index(leave, "line.miniCount = 1")
+	leaveLink := strings.Index(leave, "line.attachedToUnitId = null")
+	leaveSave := strings.Index(leave, "await this.saveLine")
+	if leaveCount < 0 || leaveLink < leaveCount || leaveSave < leaveLink {
+		t.Errorf("leaveUnit must keep count one, clear the link, then persist; source:\n%s", leave)
+	}
+
+	armiesHTML := mustReadFile(t, filepath.Join(root, "web/templates/armies.html"))
+	if strings.Contains(armiesHTML, `x-for="line in group.lines"`) {
+		t.Fatal("roster lines must not use a nested x-for scope because its handlers can resolve the parent line for an officer card")
+	}
+	parentCard := strings.Index(armiesHTML, `:id="`+"`roster-line-${group.parent.id}`"+`"`)
+	officerCard := strings.Index(armiesHTML, `:id="`+"`roster-line-${group.officer.id}`"+`"`)
+	if parentCard < 0 || officerCard < parentCard {
+		t.Errorf("roster markup must render the explicit parent card before the explicit officer card")
+	}
+	for _, binding := range []string{
+		`@click="leaveUnit(group.officer)"`,
+		`@change="saveLine(group.officer)"`,
+		`@click="removeLine(group.officer)"`,
+		`x-model.number="group.officer.miniCount"`,
+	} {
+		if !strings.Contains(armiesHTML, binding) {
+			t.Errorf("officer card is missing deterministic officer binding %q", binding)
+		}
+	}
+}
+
+func TestAssignedOfficerGamePresentation(t *testing.T) {
+	root := repoRoot(t)
+	appJS := mustReadFile(t, filepath.Join(root, "web/static/app.js"))
+
+	elected := appMethodSource(t, appJS, "electedAttachedOfficer(unit)")
+	for _, requirement := range []string{"mini.isAttachment", "mini.isOfficer", "mini.removed", "mini.isTemporaryOfficer", "role.commander || role.champion"} {
+		if !strings.Contains(elected, requirement) {
+			t.Errorf("electedAttachedOfficer must require %q; source:\n%s", requirement, elected)
+		}
+	}
+
+	effective := appMethodSource(t, appJS, "effectiveActivationNumber(unit)")
+	officerActivation := strings.Index(effective, "officer?.stats?.a")
+	baseActivation := strings.Index(effective, "unit?.activationNumber")
+	if officerActivation < 0 || baseActivation < officerActivation {
+		t.Errorf("effective activation must prefer the assigned officer and then fall back to the base unit; source:\n%s", effective)
+	}
+
+	marker := appMethodSource(t, appJS, "miniOfficerMarker(unit, mini)")
+	commander := strings.Index(marker, `return "C"`)
+	champion := strings.Index(marker, `return "H"`)
+	ordinary := strings.Index(marker, `return "O"`)
+	if commander < 0 || champion < commander || ordinary < champion {
+		t.Errorf("SVG marker precedence must be Commander, Champion, then ordinary officer; source:\n%s", marker)
+	}
+
+	indexHTML := mustReadFile(t, filepath.Join(root, "web/templates/index.html"))
+	for _, label := range []string{"Assigned Officer", "Race / Nation", "Equipment"} {
+		if !strings.Contains(indexHTML, label) {
+			t.Errorf("assigned officer statblock is missing %q", label)
+		}
+	}
+	if strings.Contains(indexHTML, `class="mini-profiles"`) {
+		t.Error("compact mini profiles must be replaced by the assigned officer statblock")
+	}
+}
+
+func TestHistoryUsesActionSummaries(t *testing.T) {
+	root := repoRoot(t)
+	appJS := mustReadFile(t, filepath.Join(root, "web/static/app.js"))
+	detail := appMethodSource(t, appJS, "actionHistoryDetail(action)")
+	if !strings.Contains(detail, "action.messages") {
+		t.Errorf("history details must use the action's user-facing messages; source:\n%s", detail)
+	}
+	if strings.Contains(detail, "JSON.stringify") {
+		t.Errorf("history details must not expose raw result JSON; source:\n%s", detail)
+	}
+
+	indexHTML := mustReadFile(t, filepath.Join(root, "web/templates/index.html"))
+	if !strings.Contains(indexHTML, `actionHistoryTitle(action)`) || !strings.Contains(indexHTML, `class="history-summary"`) {
+		t.Errorf("history entries must render a human-readable title and summary")
 	}
 }
 

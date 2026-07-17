@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Miniswar</title>
-  <link rel="stylesheet" href="/static/app.css?v=rules-ui-20260714">
-  <script defer src="/static/app.js?v=rules-ui-20260714"></script>
+  <link rel="stylesheet" href="/static/app.css?v={{.AssetVersion}}">
+  <script defer src="/static/app.js?v={{.AssetVersion}}"></script>
   <script defer src="/static/alpine.min.js"></script>
 </head>
 <body x-data="miniswar" x-init="initGame()">
@@ -114,14 +114,43 @@
                   <dd x-text="unitSpecialLabel(detailUnit())"></dd>
                 </div>
               </dl>
-              <ul class="mini-profiles" aria-label="Officer and character figures">
-                <template x-for="profile in unitMiniProfiles(detailUnit())" :key="profile.key">
-                  <li>
-                    <strong x-text="profile.name"></strong>
-                    <span x-text="profile.summary"></span>
-                  </li>
-                </template>
-              </ul>
+              <template x-if="assignedOfficerProfile(detailUnit())">
+                <section class="assigned-officer-statblock" :aria-labelledby="`assigned-officer-${assignedOfficerProfile(detailUnit()).key}`">
+                  <div class="assigned-officer-heading">
+                    <div>
+                      <p class="assigned-officer-kicker">Assigned Officer</p>
+                      <h3 :id="`assigned-officer-${assignedOfficerProfile(detailUnit()).key}`" x-text="assignedOfficerProfile(detailUnit()).name"></h3>
+                    </div>
+                    <strong x-text="assignedOfficerProfile(detailUnit()).type"></strong>
+                  </div>
+                  <dl class="stats-row compact" aria-label="Assigned officer statistics">
+                    <template x-for="stat in assignedOfficerProfile(detailUnit()).stats" :key="stat.label">
+                      <div>
+                        <dt x-text="stat.label"></dt>
+                        <dd x-text="stat.value"></dd>
+                      </div>
+                    </template>
+                  </dl>
+                  <dl class="unit-detail-list">
+                    <div>
+                      <dt>Health</dt>
+                      <dd x-text="assignedOfficerProfile(detailUnit()).health"></dd>
+                    </div>
+                    <div>
+                      <dt>Race / Nation</dt>
+                      <dd x-text="assignedOfficerProfile(detailUnit()).origin"></dd>
+                    </div>
+                    <div>
+                      <dt>Special</dt>
+                      <dd x-text="assignedOfficerProfile(detailUnit()).special"></dd>
+                    </div>
+                    <div>
+                      <dt>Equipment</dt>
+                      <dd x-text="assignedOfficerProfile(detailUnit()).equipment"></dd>
+                    </div>
+                  </dl>
+                </section>
+              </template>
             </article>
           </template>
         </section>
@@ -210,8 +239,10 @@
             <template x-for="action in game?.actionHistory || []" :key="action.index">
               <li>
                 <button type="button" @click="rewind(action.index)" :disabled="isReadOnlyGame() || hasPendingChoice()">rewind</button>
-                <span x-text="`${action.index}: ${action.type} ${action.unitId || ''}`"></span>
-                <code x-show="action.result" x-text="actionHistoryDetail(action)"></code>
+                <div class="history-entry">
+                  <strong x-text="actionHistoryTitle(action)"></strong>
+                  <p class="history-summary" x-show="actionHistoryDetail(action)" x-text="actionHistoryDetail(action)"></p>
+                </div>
               </li>
             </template>
           </ol>

@@ -214,6 +214,130 @@ func TestDefaultMiniCountUsesOneRank(t *testing.T) {
 	}
 }
 
+func TestOfficerDefaultMiniCountIsOneAndStandaloneUpdatesRemainExplicit(t *testing.T) {
+	st := openTestStore(t)
+	champion := catalogUnitNamed(t, st, "Dwarf", "Dwarf Champion")
+	commander := catalogUnitNamed(t, st, "Human", "Human Captain")
+
+	template, err := st.CreateArmyTemplate("Officer Defaults", 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template, err = st.AddTemplateUnit(template.ID, champion.ID, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := template.Units[0].MiniCount; got != 1 {
+		t.Fatalf("default Champion mini count = %d, want 1", got)
+	}
+
+	army, err := st.CreateArmy("Officer Defaults", 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	army, err = st.AddArmyUnit(army.ID, commander.ID, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := army.Units[0].MiniCount; got != 1 {
+		t.Fatalf("default Command (X) mini count = %d, want 1", got)
+	}
+	army, err = st.UpdateArmyUnit(army.ID, army.Units[0].ID, "Captain's Retinue", 3, commander.H)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := army.Units[0].MiniCount; got != 3 {
+		t.Fatalf("explicit standalone officer mini count = %d, want 3", got)
+	}
+}
+
+func TestOfficerJoinAndLeavePersistUnitOfOne(t *testing.T) {
+	st := openTestStore(t)
+	parentCatalog := catalogUnitNamed(t, st, "Dwarf", "Dwarf Warrior")
+	championCatalog := catalogUnitNamed(t, st, "Dwarf", "Dwarf Champion")
+
+	army, err := st.CreateArmy("Join and Leave", 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	army, err = st.AddArmyUnit(army.ID, parentCatalog.ID, "Parent", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentID := army.Units[0].ID
+	army, err = st.AddArmyUnit(army.ID, championCatalog.ID, "Champion", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	officerID := army.Units[1].ID
+
+	army, err = st.UpdateArmyUnitAttached(army.ID, officerID, "Champion", 1, championCatalog.H, &parentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := st.GetArmy(army.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := reloaded.Units[1]
+	if joined.MiniCount != 1 || joined.AttachedToUnitID == nil || *joined.AttachedToUnitID != parentID {
+		t.Fatalf("persisted joined officer = %#v, want count 1 attached to %q", joined, parentID)
+	}
+
+	army, err = st.UpdateArmyUnitAttached(army.ID, officerID, "Champion", 1, championCatalog.H, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err = st.GetArmy(army.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	left := reloaded.Units[1]
+	if left.MiniCount != 1 || left.AttachedToUnitID != nil {
+		t.Fatalf("persisted detached officer = %#v, want standalone unit of one", left)
+	}
+}
+
+func TestAttachmentRejectsDuplicateOfficerAndCharacterParent(t *testing.T) {
+	st := openTestStore(t)
+	parentCatalog := catalogUnitNamed(t, st, "Dwarf", "Dwarf Warrior")
+	championCatalog := catalogUnitNamed(t, st, "Dwarf", "Dwarf Champion")
+	commanderCatalog := catalogUnitNamed(t, st, "Human", "Human Captain")
+	humanChampionCatalog := catalogUnitNamed(t, st, "Human", "Human Champion")
+
+	template, err := st.CreateArmyTemplate("One Officer", 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template, err = st.AddTemplateUnit(template.ID, parentCatalog.ID, "Parent", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentID := template.Units[0].ID
+	template, err = st.AddTemplateUnitAttached(template.ID, championCatalog.ID, "Champion", 1, &parentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertInvalidAttachment(t, func() error {
+		_, err := st.AddTemplateUnitAttached(template.ID, commanderCatalog.ID, "Commander", 1, &parentID)
+		return err
+	}, "cannot have more than one attached officer")
+
+	army, err := st.CreateArmy("Character Parent", 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	army, err = st.AddArmyUnit(army.ID, commanderCatalog.ID, "Commander", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	characterParentID := army.Units[0].ID
+	assertInvalidAttachment(t, func() error {
+		_, err := st.AddArmyUnitAttached(army.ID, humanChampionCatalog.ID, "Champion", 1, &characterParentID)
+		return err
+	}, "cannot attach to character parent")
+}
+
 func TestAttachmentsPersistRemapAndComposeGameSetup(t *testing.T) {
 	st := openTestStore(t)
 	parentCatalog := catalogUnitNamed(t, st, "Dwarf", "Dwarf Warrior")

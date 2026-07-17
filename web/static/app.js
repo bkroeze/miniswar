@@ -675,12 +675,56 @@ function createMiniswarApp() {
       return String(name || "").trim().replace(/\s+/g, " ").toLocaleLowerCase();
     },
 
+    electedAttachedOfficer(unit) {
+      return (unit?.minis || []).find((mini) => {
+        if (!mini.isAttachment || !mini.isOfficer || mini.removed || mini.isTemporaryOfficer) return false;
+        const role = this.miniRoleInfo(unit, mini);
+        return role.commander || role.champion;
+      }) || null;
+    },
+
+    effectiveActivationNumber(unit) {
+      const officer = this.electedAttachedOfficer(unit);
+      return officer?.stats?.a || unit?.activationNumber || "-";
+    },
+
+    assignedOfficerProfile(unit) {
+      const officer = this.electedAttachedOfficer(unit);
+      if (!officer) return null;
+      const role = this.miniRoleInfo(unit, officer);
+      const type = role.commander ? "Commander" : "Champion";
+      const maximumHealth = this.miniMaxHealth(officer, unit);
+      const race = officer.race || "";
+      const nation = officer.nation || "";
+      return {
+        key: officer.key,
+        name: officer.name || officer.catalogName || officer.key,
+        type,
+        stats: ["a", "m", "f", "s", "d", "cd", "h"].map((key) => ({
+          label: key.toUpperCase(),
+          value: officer.stats?.[key] || (key === "h" ? maximumHealth : "-"),
+        })),
+        health: `${officer.healthRemaining ?? maximumHealth}/${maximumHealth} HP`,
+        origin: race && nation && race !== nation ? `${race} · ${nation}` : race || nation || "Unknown",
+        special: this.specialAbilityNames(officer).join(", ") || "None",
+        equipment: (officer.equipment || []).join(", ") || "None",
+      };
+    },
+
+    miniOfficerMarker(unit, mini) {
+      if (!mini?.isOfficer) return mini?.index;
+      const role = this.miniRoleInfo(unit, mini);
+      if (!role.temporaryOfficer && role.commander) return "C";
+      if (!role.temporaryOfficer && role.champion) return "H";
+      return "O";
+    },
+
     miniRoleInfo(unit, mini) {
       const ownAbilities = this.specialAbilityNames(mini);
       const abilities = ownAbilities.length ? ownAbilities : (unit?.minis?.length === 1 ? this.specialAbilityNames(unit) : []);
       const normalized = abilities.map((ability) => this.normalizedAbilityName(ability));
       const champion = normalized.includes("champion");
-      const commander = normalized.some((ability) => /^command(?:\s*\(\s*\d+\s*\))?$/.test(ability));
+      const commander = normalized.some((ability) => /^command\s*\(\s*\d+\s*\)$/.test(ability));
       const temporaryOfficer = Boolean(mini?.isTemporaryOfficer || mini?.temporaryOfficer);
       const officer = Boolean(mini?.isOfficer);
       const labels = [];
@@ -719,7 +763,11 @@ function createMiniswarApp() {
     unitDetailMeta(unit) {
       if (!unit) return "";
       const base = unit.base ? `${unit.base.widthMm}x${unit.base.depthMm}mm` : "unknown base";
-      return `${unit.id} · ${base} · activation ${unit.activationNumber}`;
+      const officer = this.electedAttachedOfficer(unit);
+      const activation = officer
+        ? `${this.assignedOfficerProfile(unit).type} ${officer.name || officer.key} A ${this.effectiveActivationNumber(unit)}`
+        : `base A ${this.effectiveActivationNumber(unit)}`;
+      return `${unit.id} · ${base} · activation ${activation}`;
     },
 
     unitOfficerLabel(unit) {
@@ -737,29 +785,16 @@ function createMiniswarApp() {
       return [...abilities].join(", ") || "None";
     },
 
-    unitMiniProfiles(unit) {
-      return (unit?.minis || [])
-        .filter((mini) => {
-          const role = this.miniRoleInfo(unit, mini);
-          return role.champion || role.commander || role.officer || role.temporaryOfficer;
-        })
-        .map((mini) => ({
-          key: mini.key,
-          name: mini.name || mini.catalogName || mini.key,
-          summary: this.miniProfileSummary(unit, mini),
-        }));
-    },
 
-    miniProfileSummary(unit, mini) {
-      const role = this.miniRoleInfo(unit, mini);
-      const health = mini.removed ? "removed" : `${mini.healthRemaining ?? this.miniMaxHealth(mini, unit)}/${this.miniMaxHealth(mini, unit)} HP`;
-      const abilities = this.specialAbilityNames(mini);
-      return `${role.labels.join(", ") || "figure"} · ${health}${abilities.length ? ` · ${abilities.join(", ")}` : ""}`;
-    },
 
     miniAccessibleLabel(unit, mini) {
       const role = this.miniRoleInfo(unit, mini);
-      const status = role.labels.length ? role.labels.join(", ") : `figure ${mini.index}`;
+      let status = `figure ${mini.index}`;
+      if (mini.isOfficer && role.temporaryOfficer) status = "temporary officer";
+      else if (mini.isOfficer && role.commander) status = "elected commander";
+      else if (mini.isOfficer && role.champion) status = "elected champion";
+      else if (mini.isOfficer) status = "officer";
+      else if (role.commander || role.champion) status = `${status}, ${role.commander ? "commander" : "champion"} character`;
       return `${mini.name || mini.key}, ${status}, ${mini.healthRemaining ?? this.miniMaxHealth(mini, unit)} health`;
     },
 
@@ -999,9 +1034,43 @@ function createMiniswarApp() {
       return `Pivot axis: officer ${officer || ""}`;
     },
 
+    actionHistoryTitle(action) {
+      const labels = {
+        place: "Placed",
+        activate: "Activated",
+        move: "Moved",
+        pivot: "Pivoted",
+        about_face: "Turned about",
+        shoot: "Shot",
+        skip: "Skipped",
+        combat_pushback: "Resolved combat movement",
+        resolve_choice: "Resolved choice",
+        discorporate: "Discorporated",
+        fire_breath: "Used Fire Breath",
+        poisonous_breath: "Used Poisonous Breath",
+      };
+      const label = labels[action?.type] || this.actionLabel(action?.type || "action");
+      const unit = this.game?.units?.find((candidate) => candidate.id === action?.unitId);
+      const subject = unit?.name || action?.unitId || `Player ${action?.playerId || "?"}`;
+      return `${action?.index ?? "?"}: ${label} — ${subject}`;
+    },
+
     actionHistoryDetail(action) {
-      if (!action?.result) return "";
-      return JSON.stringify(action.result);
+      const messages = Array.isArray(action?.messages) ? action.messages.filter((message) => typeof message === "string" && message.trim()) : [];
+      if (messages.length) return messages.join(" ");
+      const result = action?.result || {};
+      if (action?.type === "activate" && Array.isArray(result.roll)) {
+        return `Rolled ${result.roll.join(" and ")} against ${result.target}; activation ${result.success ? "succeeded" : "failed"}.`;
+      }
+      const movement = result.movement;
+      if (movement?.distanceMm !== undefined) {
+        return `Moved ${Math.round(movement.distanceMm)}mm${movement.status ? ` (${String(movement.status).replaceAll("_", " ")})` : ""}.`;
+      }
+      const attack = result.shooting || result.fireBreath || result.poisonousBreath;
+      if (attack) {
+        return `${attack.weapon || this.actionHistoryTitle(action).split(": ")[1]} targeted ${attack.targetUnitId || "an enemy"} for ${attack.hits || 0} hit(s).`;
+      }
+      return "Action completed.";
     },
 
     stagedResolutionLabel() {
@@ -1467,7 +1536,7 @@ function createMiniswarApp() {
           text.setAttribute("y", mini.depthMm / 2 + 4);
           text.setAttribute("text-anchor", "middle");
           text.setAttribute("class", "mini-text");
-          text.textContent = role.champion ? "CH" : role.commander ? "CO" : role.temporaryOfficer ? "TO" : role.officer ? "O" : mini.index;
+          text.textContent = this.miniOfficerMarker(unit, mini);
           miniGroup.appendChild(text);
           group.appendChild(miniGroup);
         }
@@ -1769,6 +1838,7 @@ function createArmiesManager() {
     filterOptions: { nations: [], terrains: [] },
     filters: { nation: "", terrain: "" },
     messages: [],
+    joiningUnitId: "",
 
     async initArmies() {
       await Promise.all([this.loadFilters(), this.loadCatalog(), this.loadTemplates(), this.loadArmies()]);
@@ -1837,6 +1907,7 @@ function createArmiesManager() {
         this.mode = "template";
         this.selectedId = id;
         this.selected = response.template;
+        this.joiningUnitId = "";
         this.updateTemplateURL(this.selected.name);
       }
     },
@@ -1847,6 +1918,7 @@ function createArmiesManager() {
         this.mode = "army";
         this.selectedId = id;
         this.selected = response.army;
+        this.joiningUnitId = "";
         this.clearTemplateURL();
       }
     },
@@ -1872,7 +1944,11 @@ function createArmiesManager() {
       const path = this.mode === "template" ? `/api/army-templates/${this.selected.id}/units` : `/api/armies/${this.selected.id}/units`;
       const response = await this.api(path, {
         method: "POST",
-        body: JSON.stringify({ catalogUnitId: unit.id, moniker: unit.unitName }),
+        body: JSON.stringify({
+          catalogUnitId: unit.id,
+          moniker: unit.unitName,
+          miniCount: this.attachmentKind({ catalogUnit: unit }) ? 1 : undefined,
+        }),
       });
       if (response.ok) this.selected = this.mode === "template" ? response.template : response.army;
       if (this.mode === "template") this.updateTemplateURL(this.selected.name);
@@ -1880,7 +1956,7 @@ function createArmiesManager() {
       this.messages = [...(response.messages || []), ...(response.errors || [])];
     },
 
-    async saveLine(line) {
+    async saveLine(line, confirmation = "") {
       this.syncSelectedListSummary();
       const path =
         this.mode === "template"
@@ -1899,7 +1975,7 @@ function createArmiesManager() {
       this.syncSelectedListSummary();
       if (this.mode === "template") this.updateTemplateURL(this.selected.name);
       await Promise.all([this.loadTemplates(), this.loadArmies()]);
-      this.messages = [...(response.messages || []), ...(response.errors || [])];
+      this.messages = [...(response.ok && confirmation ? [confirmation] : []), ...(response.messages || []), ...(response.errors || [])];
     },
 
     syncSelectedListSummary() {
@@ -1962,7 +2038,7 @@ function createArmiesManager() {
 
     attachmentKind(line) {
       const abilities = this.lineAbilities(line);
-      if (abilities.some((ability) => /^command(?:\s*\(\s*\d+\s*\))?$/.test(ability))) return "Command";
+      if (abilities.some((ability) => /^command\s*\(\s*\d+\s*\)$/.test(ability))) return "Commander";
       if (abilities.includes("champion")) return "Champion";
       return "";
     },
@@ -1970,18 +2046,63 @@ function createArmiesManager() {
     attachmentParentOptions(line) {
       const kind = this.attachmentKind(line);
       if (!kind) return [];
-      return (this.selected?.units || []).filter((candidate) => {
-        if (candidate.id === line.id || candidate.attachedToUnitId) return false;
+      const units = this.selected?.units || [];
+      return units.filter((candidate) => {
+        if (candidate.id === line.id || candidate.attachedToUnitId || this.attachmentKind(candidate)) return false;
+        if (units.some((officer) => officer.id !== line.id && officer.attachedToUnitId === candidate.id)) return false;
         const maxFigures = this.lineMaxFigures(candidate);
-        const attachedFigures = (this.selected?.units || [])
-          .filter((attachment) => attachment.id !== line.id && attachment.attachedToUnitId === candidate.id)
-          .reduce((total, attachment) => total + Number(attachment.miniCount || 0), 0);
-        if (!maxFigures || Number(candidate.miniCount || 0) + attachedFigures + 1 > maxFigures) return false;
-        if (kind === "Command") return true;
+        if (!maxFigures || Number(candidate.miniCount || 0) + 1 > maxFigures) return false;
+        if (kind === "Commander") return true;
         const candidateRace = candidate.catalogUnit?.race || candidate.catalogUnit?.nation;
         const attachmentRace = line.catalogUnit?.race || line.catalogUnit?.nation;
         return String(candidateRace || "").toLocaleLowerCase() === String(attachmentRace || "").toLocaleLowerCase();
       });
+    },
+
+    toggleJoinUnit(line) {
+      if (!this.attachmentKind(line) || line.attachedToUnitId) return;
+      this.joiningUnitId = this.joiningUnitId === line.id ? "" : line.id;
+    },
+
+    async joinUnit(line, parent) {
+      if (!this.attachmentParentOptions(line).some((candidate) => candidate.id === parent.id)) {
+        this.messages = [`${this.lineDisplayName(parent)} is no longer eligible for an officer.`];
+        return;
+      }
+      line.miniCount = 1;
+      line.attachedToUnitId = parent.id;
+      this.joiningUnitId = "";
+      await this.saveLine(line, `${this.lineDisplayName(line)} joined ${this.lineDisplayName(parent)} as its officer.`);
+    },
+
+    async leaveUnit(line) {
+      const parent = (this.selected?.units || []).find((candidate) => candidate.id === line.attachedToUnitId);
+      line.miniCount = 1;
+      line.attachedToUnitId = null;
+      this.joiningUnitId = "";
+      const parentName = parent ? this.lineDisplayName(parent) : "its unit";
+      await this.saveLine(line, `${this.lineDisplayName(line)} left ${parentName} and is now standalone.`);
+    },
+
+    rosterDisplayGroups() {
+      const units = this.selected?.units || [];
+      const officersByParent = new Map();
+      for (const officer of units) {
+        if (officer.attachedToUnitId && units.some((candidate) => candidate.id === officer.attachedToUnitId)) {
+          officersByParent.set(officer.attachedToUnitId, officer);
+        }
+      }
+      const groupedOfficerIds = new Set([...officersByParent.values()].map((officer) => officer.id));
+      return units
+        .filter((line) => !groupedOfficerIds.has(line.id))
+        .map((parent) => {
+          const officer = officersByParent.get(parent.id) || null;
+          return {
+            id: officer ? `unit-${parent.id}-officer-${officer.id}` : `unit-${parent.id}`,
+            parent,
+            officer,
+          };
+        });
     },
 
     lineMaxFigures(line) {

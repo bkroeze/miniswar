@@ -826,6 +826,9 @@ func validateAttachments(lines []attachmentValidationLine) error {
 		if parent.attachedToUnitID != nil {
 			return attachmentError("unit %q cannot attach to %q because attached units cannot be nested or cyclic", line.id, parentID)
 		}
+		if catalogHasAbility(parent.catalog, "command") || catalogHasAbility(parent.catalog, "champion") {
+			return attachmentError("unit %q cannot attach to character parent %q", line.id, parentID)
+		}
 		if line.miniCount != 1 {
 			return attachmentError("attached unit %q must contain exactly one figure", line.id)
 		}
@@ -836,6 +839,9 @@ func validateAttachments(lines []attachmentValidationLine) error {
 		}
 		if champion && !command && !strings.EqualFold(line.catalog.Race, parent.catalog.Race) {
 			return attachmentError("Champion unit %q has race %q but parent %q has race %q", line.id, line.catalog.Race, parentID, parent.catalog.Race)
+		}
+		if attachedCounts[parentID] != 0 {
+			return attachmentError("parent unit %q cannot have more than one attached officer", parentID)
 		}
 		attachedCounts[parentID] += line.miniCount
 	}
@@ -901,6 +907,9 @@ func validMiniCount(unit CatalogUnit, count int) int {
 func defaultMiniCount(unit CatalogUnit, count int) int {
 	if count > 0 {
 		return validMiniCount(unit, count)
+	}
+	if catalogHasAbility(unit, "command") || catalogHasAbility(unit, "champion") {
+		return 1
 	}
 	base, ok := game.Base(unit.BaseWidthMM, unit.BaseDepthMM)
 	if !ok {

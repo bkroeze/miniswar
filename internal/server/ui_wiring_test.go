@@ -361,6 +361,17 @@ func TestSpecialRuleUIBehaviorOrdering(t *testing.T) {
 	if legalDetails < 0 || setGame < legalDetails || renderOverlays < setGame {
 		t.Errorf("setGameFromResponse must refresh overlays after applying legal action details and the game; source:\n%s", setGameFromResponse)
 	}
+
+	targetedCommand := appMethodSource(t, appJS, "async submitTargetedCommand(target)")
+	if !strings.Contains(targetedCommand, `options.useIndirect = Boolean(target.useIndirect)`) ||
+		!strings.Contains(targetedCommand, `target.los?.indirect`) {
+		t.Errorf("submitTargetedCommand must preserve explicit and LOS-derived indirect Fire Breath targeting; source:\n%s", targetedCommand)
+	}
+
+	targetOptions := appMethodSource(t, appJS, "actionTargetOptions(type)")
+	if !strings.Contains(targetOptions, `["shoot", "fire_breath"].includes(type)`) {
+		t.Errorf("actionTargetOptions must normalize indirect modes for shooting and Fire Breath; source:\n%s", targetOptions)
+	}
 }
 
 func TestOfficerAssignmentUIBehavior(t *testing.T) {

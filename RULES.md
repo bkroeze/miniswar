@@ -39,6 +39,7 @@ The front facing quadrant is called "front", the others proceding clockwise are 
 The arena is a battlemap measured in millimeters. Each battlemap defines its own width, height, and terrain zones.
 
 - Rough terrain doubles movement cost only for the portion of a move where the unit overlaps it.
+- Water terrain doubles movement cost in the same way unless the unit has Waterwalk.
 - Impassable terrain blocks placement, movement, pivot, about face, combat alignment, and pushback or withdraw movement.
 - Path terrain is currently visual only.
 - Passable obstacles do not block movement, but a unit moving into combat across or into contact with one counts as attacking an enemy behind fortifications.
@@ -399,14 +400,11 @@ Applied as with close combat, no retaliation.  Any casualties require a morale t
 
 All characters with the special ability Command (X) are commanders. Commanders may be added to units of any type or size, subject to maximum unit size limits.  When they are added to a unit, the highest point cost commander in the unit becomes the Officer for that unit, and is subject to the same "last-to-die" and placement rules as a normal Officer.  Commanders may also act as a single-figure-unit, known as a "unit-of-one".
 
-Commanders are have two special rules:
+Commanders have these special rules:
 - Whenever you make an activation roll or morale test for any friendly unit that contains a figure within 6" of the unit that contains a commander, that unit may roll one extra die (maximum 3 dice, even if the unit is within range of multiple commanders), this includes the unit the commander is a member of
 - Units with commanders always use the highest commander activation number, even if the base unit has a lower activation number
 - When a unit with a commander is successfully activated, you may immediately attempt to activate another unit that contains a figure within 6" of the unit with the commander that was just activated. The number in the Command (X) ability determines how many additional units the commander may activate. This ability does not cascade, the secondary-activated units do not get to also activate units even if they also contain commander units.
-- A player may only use the Command ability of a character in the first unit they attempt to activate, even if they use the Command ability to activate another unit that contains a character with Command. Essentially, you cannot 
-use multiple figures with Command to activate a string of units all at the same 
-time. Unless the other player has already activated all of their units, a player may 
-not activate more than 3 units at the same time.
+- A player may only use the Command ability of a character in the first unit they attempt to activate, even if they use the Command ability to activate another unit that contains a character with Command. Essentially, you cannot use multiple figures with Command to activate a string of units at the same time. Unless the other player has already activated all of their units, a player may not activate more than 3 units at the same time.
 
 ## Champions
 

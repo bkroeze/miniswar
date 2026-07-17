@@ -2626,7 +2626,7 @@ func TestStoneGazeAndRegenerateTriggerOnFailedActivationAndBlockActions(t *testi
 			BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Name: "Gorgon",
 			Stats: UnitStats{A: 20, D: 9, CD: 1, H: 3}, Special: []string{"Stone Gaze", "Regenerate (2)"},
 		},
-		Player2: UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Name: "Target", Stats: UnitStats{A: 5, D: 8, H: 3}},
+		Player2: UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Name: "Target", Stats: UnitStats{A: 20, D: 8, H: 3}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -2639,6 +2639,11 @@ func TestStoneGazeAndRegenerateTriggerOnFailedActivationAndBlockActions(t *testi
 	g.Units[0].ActivationNumber = 20
 	g.Units[1].Placed = true
 	g.Units[1].X, g.Units[1].Y, g.Units[1].FacingDeg = 100, 100, 180
+	g.Units[1].Disordered = true
+	nearFriend := oneMiniUnit("u3", 2, 250, 100, 180)
+	nearFriend.Stats.A = 20
+	nearFriend.Disordered = true
+	g.Units = append(g.Units, nearFriend)
 	rec, _, err := engine.Activate(g, ActivateRequest{PlayerID: 1, UnitID: "u1"})
 	if err != nil {
 		t.Fatal(err)
@@ -2671,6 +2676,68 @@ func TestStoneGazeAndRegenerateTriggerOnFailedActivationAndBlockActions(t *testi
 	result := resolve.Result.(map[string]any)
 	if _, ok := result["roll"]; !ok || g.PendingChoice != nil {
 		t.Fatalf("Stone Gaze resolution feedback/state = %+v pending=%+v", result, g.PendingChoice)
+	}
+	morale := result["moraleTests"].([]MoraleTestResult)
+	broken := result["brokenUnits"].([]string)
+	if len(morale) != 2 || morale[0].UnitID != "u2" || morale[0].Cascade || morale[1].UnitID != "u3" || !morale[1].Cascade ||
+		!containsString(broken, "u2") || !containsString(broken, "u3") {
+		t.Fatalf("Stone Gaze morale/cascade feedback = tests %+v broken %v", morale, broken)
+	}
+	if !g.Units[1].Broken || !g.Units[2].Broken || !moraleTestedThisRound(g)["u2"] || !moraleTestedThisRound(g)["u3"] {
+		t.Fatalf("Stone Gaze morale/cascade state = target %+v nearby %+v history %v", g.Units[1], g.Units[2], moraleTestedThisRound(g))
+	}
+}
+
+func TestStoneGazeMoraleCarriesIntoResumedCombat(t *testing.T) {
+	engine := NewEngine(27)
+	g, err := engine.NewGame(Setup{
+		Player1: UnitSetup{
+			BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Name: "Gorgon",
+			Stats: UnitStats{A: 20, D: 100, CD: 1, H: 20}, Special: []string{"Stone Gaze"},
+		},
+		Player2: UnitSetup{
+			BaseWidthMM: 25, BaseDepthMM: 25, Count: 1, Name: "Target",
+			Stats: UnitStats{A: 20, D: 1, CD: 1, H: 20},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Phase = "awaiting_activation"
+	g.ActivePlayer = 1
+	g.Units[0].Placed = true
+	g.Units[0].X, g.Units[0].Y, g.Units[0].FacingDeg = 100, 100, 0
+	g.Units[0].ActivationNumber = 20
+	setMiniHealth(&g.Units[0], 20)
+	g.Units[1].Placed = true
+	g.Units[1].X, g.Units[1].Y, g.Units[1].FacingDeg = 100, 75, 180
+	setMiniHealth(&g.Units[1], 20)
+	g.Engagements = []CombatEngagement{{
+		ID: "stone-combat", AttackerUnitID: "u1", DefenderUnitID: "u2", DefenderFace: CombatFaceFront,
+		Round: 1, CreatedActionIndex: -1, Active: true,
+	}}
+	if _, _, err := engine.Activate(g, ActivateRequest{PlayerID: 1, UnitID: "u1"}); err != nil {
+		t.Fatal(err)
+	}
+	resolve, err := engine.ApplyAction(g, ActionRequest{
+		PlayerID: 1, UnitID: "u1", Type: ActionResolveChoice, Choice: g.PendingChoice.Options[0].ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := resolve.Result.(map[string]any)
+	stoneMorale := result["moraleTests"].([]MoraleTestResult)
+	combats := result["combatRounds"].([]CombatRoundResult)
+	if len(stoneMorale) != 1 || stoneMorale[0].UnitID != "u2" || len(combats) != 1 {
+		t.Fatalf("Stone Gaze/resumed combat feedback = morale %+v combats %+v", stoneMorale, combats)
+	}
+	for _, morale := range combats[0].MoraleTests {
+		if morale.UnitID == "u2" {
+			t.Fatalf("resumed combat repeated Stone Gaze morale test: %+v", combats[0].MoraleTests)
+		}
+	}
+	if !g.Units[1].Disordered || g.Units[1].Broken {
+		t.Fatalf("target took morale more than once: %+v", g.Units[1])
 	}
 }
 

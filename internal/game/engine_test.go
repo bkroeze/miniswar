@@ -300,6 +300,34 @@ func TestHitsDamageHighestNumberedNonOfficerBeforeOfficer(t *testing.T) {
 	}
 }
 
+func TestCasualtiesCompactSurvivorsAroundFixedOfficer(t *testing.T) {
+	unit := formationUnit("u1", 1, 100, 100, 270, 5)
+	officerX, officerY := miniWorldCenter(unit, unit.Minis[2], unit.FacingDeg)
+
+	result := applyHitsToUnit(&unit, 3)
+
+	if result.Removed != 3 {
+		t.Fatalf("removed %d minis, want 3", result.Removed)
+	}
+	for _, index := range []int{2, 4, 5} {
+		if !unit.Minis[index-1].Removed {
+			t.Fatalf("mini %d should be removed: %+v", index, unit.Minis[index-1])
+		}
+	}
+	officer := unit.Minis[2]
+	survivor := unit.Minis[0]
+	if !officer.IsOfficer || officer.Rank != 0 || officer.File != 0 {
+		t.Fatalf("officer should lead compacted front rank: %+v", officer)
+	}
+	if survivor.Removed || survivor.Rank != 0 || survivor.File != 1 {
+		t.Fatalf("survivor should be adjacent to officer: %+v", survivor)
+	}
+	gotOfficerX, gotOfficerY := miniWorldCenter(unit, officer, unit.FacingDeg)
+	if mathRound(gotOfficerX) != mathRound(officerX) || mathRound(gotOfficerY) != mathRound(officerY) {
+		t.Fatalf("officer moved while compacting formation: got (%v,%v), want (%v,%v)", gotOfficerX, gotOfficerY, officerX, officerY)
+	}
+}
+
 func TestCombatDiceCountUsesActiveFrontRankOrFullRanks(t *testing.T) {
 	unit := formationUnit("u1", 1, 100, 100, 0, 10)
 	unit.Stats.CD = 2

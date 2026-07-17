@@ -3344,12 +3344,20 @@ func applyHitToMini(unit *Unit, targetIndex int) CasualtyResult {
 		WasOfficer:   wasOfficer,
 	}
 	if mini.HealthRemaining <= 0 {
+		anchorIndex := formationAnchorMiniIndex(*unit)
+		fixedX, fixedY := 0.0, 0.0
+		if anchorIndex >= 0 {
+			fixedX, fixedY = miniWorldCenter(*unit, unit.Minis[anchorIndex], unit.FacingDeg)
+		}
 		mini.HealthRemaining = 0
 		mini.Removed = true
 		casualty.Removed = true
 		if wasOfficer {
 			casualty.OfficerDied = true
 			casualty.PromotedOfficerMiniKey = promoteTemporaryOfficer(unit, targetIndex)
+		}
+		if anchorIndex >= 0 {
+			compactUnitFormation(unit, fixedX, fixedY)
 		}
 	}
 	return casualty
@@ -4325,6 +4333,66 @@ func setMiniPosition(unit *Unit, index, rank, file int) {
 	unit.Minis[index].File = file
 	unit.Minis[index].RelX = float64(file * unit.Base.WidthMM)
 	unit.Minis[index].RelY = float64(rank * unit.Base.DepthMM)
+}
+
+func formationAnchorMiniIndex(unit Unit) int {
+	firstActive := -1
+	for i, mini := range unit.Minis {
+		if mini.Removed || miniHealth(unit, mini) <= 0 {
+			continue
+		}
+		if firstActive < 0 {
+			firstActive = i
+		}
+		if mini.IsOfficer {
+			return i
+		}
+	}
+	return firstActive
+}
+
+func compactUnitFormation(unit *Unit, fixedX, fixedY float64) {
+	active := activeMiniCount(*unit)
+	if active == 0 || unit.Base.PerRank <= 0 {
+		return
+	}
+
+	officerIndex := -1
+	slot := 0
+	for i := range unit.Minis {
+		mini := &unit.Minis[i]
+		if mini.Removed || miniHealth(*unit, *mini) <= 0 {
+			continue
+		}
+		setMiniPosition(unit, i, slot/unit.Base.PerRank, slot%unit.Base.PerRank)
+		if mini.IsOfficer {
+			officerIndex = i
+		}
+		slot++
+	}
+
+	anchorIndex := officerIndex
+	if anchorIndex < 0 {
+		anchorIndex = formationAnchorMiniIndex(*unit)
+	}
+	if officerIndex >= 0 {
+		frontCount := min(active, unit.Base.PerRank)
+		officerFile := max(0, (frontCount-1)/2)
+		for i := range unit.Minis {
+			mini := &unit.Minis[i]
+			if mini.Removed || i == officerIndex {
+				continue
+			}
+			if mini.Rank == 0 && mini.File == officerFile {
+				swapMiniPositions(&unit.Minis[officerIndex], mini)
+				break
+			}
+		}
+	}
+
+	relX, relY := rotatePoint(miniCenterX(unit.Minis[anchorIndex]), miniCenterY(unit.Minis[anchorIndex]), unit.FacingDeg)
+	unit.X = fixedX - relX
+	unit.Y = fixedY - relY
 }
 
 func miniByKey(unit *Unit, key string) (Mini, bool) {

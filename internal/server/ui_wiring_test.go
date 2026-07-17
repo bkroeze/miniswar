@@ -88,6 +88,160 @@ func TestSpecialRuleUIBindings(t *testing.T) {
 	}
 }
 
+func TestArmyTemplateJSONUIWiring(t *testing.T) {
+	root := repoRoot(t)
+	armiesHTML := mustReadFile(t, filepath.Join(root, "web/templates/armies.html"))
+	for _, binding := range []string{
+		`x-show="mode === 'template'"`,
+		`id="army-template-json-file"`,
+		`name="army-template-json-file"`,
+		`accept=".json,application/json"`,
+		`@change="loadTemplateJSON($event)"`,
+		`id="load-template-json"`,
+		`name="load-template-json"`,
+		`@click="chooseTemplateJSONFile()"`,
+		`id="save-template-json"`,
+		`name="save-template-json"`,
+		`@click="saveTemplateJSON()"`,
+	} {
+		if !strings.Contains(armiesHTML, binding) {
+			t.Errorf("army template JSON controls are missing UI binding %q", binding)
+		}
+	}
+
+	appJS := mustReadFile(t, filepath.Join(root, "web/static/app.js"))
+	save := appMethodSource(t, appJS, "async saveTemplateJSON()")
+	for _, requirement := range []string{
+		`/export`,
+		`response.blob()`,
+		`link.download = filename`,
+		`this.messages =`,
+	} {
+		if !strings.Contains(save, requirement) {
+			t.Errorf("saveTemplateJSON must include %q; source:\n%s", requirement, save)
+		}
+	}
+
+	load := appMethodSource(t, appJS, "async loadTemplateJSON(event)")
+	for _, requirement := range []string{
+		`JSON.parse(await file.text())`,
+		`"/api/army-templates/import"`,
+		`method: "POST"`,
+		`await this.loadTemplates()`,
+		`await this.selectTemplate(payload.template.id)`,
+		`input.value = ""`,
+		`this.messages =`,
+	} {
+		if !strings.Contains(load, requirement) {
+			t.Errorf("loadTemplateJSON must include %q; source:\n%s", requirement, load)
+		}
+	}
+}
+
+func TestRemotePlayerAccessUIWiring(t *testing.T) {
+	root := repoRoot(t)
+	indexHTML := mustReadFile(t, filepath.Join(root, "web/templates/index.html"))
+	for _, binding := range []string{
+		`x-model="setup.player1Control"`,
+		`x-model="setup.player2Control"`,
+		`<option value="human">Human</option>`,
+		`<option value="remote">Remote</option>`,
+		`x-show="remoteJoinKeysOpen"`,
+		`aria-labelledby="remote-access-title"`,
+		`x-for="access in remoteJoinKeys"`,
+		`x-text="access.joinKey"`,
+		`@click="copyRemoteJoinKey(access)"`,
+		`role="status"`,
+		`@click="dismissRemoteJoinKeys()"`,
+	} {
+		if !strings.Contains(indexHTML, binding) {
+			t.Errorf("remote player access UI is missing binding %q", binding)
+		}
+	}
+	if strings.Count(indexHTML, `<option value="human">Human</option>`) != 2 ||
+		strings.Count(indexHTML, `<option value="remote">Remote</option>`) != 2 {
+		t.Error("each player control selector must emit the exact human and remote values")
+	}
+
+	appJS := mustReadFile(t, filepath.Join(root, "web/static/app.js"))
+	for _, defaultControl := range []string{
+		`player1Control: "human"`,
+		`player2Control: "human"`,
+	} {
+		if !strings.Contains(appJS, defaultControl) {
+			t.Errorf("new-game setup is missing default %q", defaultControl)
+		}
+	}
+
+	setupPayload := appMethodSource(t, appJS, "setupPayload()")
+	for _, field := range []string{
+		`player1Control: this.setup.player1Control`,
+		`player2Control: this.setup.player2Control`,
+	} {
+		if !strings.Contains(setupPayload, field) {
+			t.Errorf("setupPayload must send %q; source:\n%s", field, setupPayload)
+		}
+	}
+
+	storageKey := appMethodSource(t, appJS, "playerAccessStorageKey(gameId, playerId)")
+	for _, scope := range []string{`${String(gameId)}`, `${String(playerId)}`, `access-token`} {
+		if !strings.Contains(storageKey, scope) {
+			t.Errorf("player access storage key must be scoped by game and player using %q; source:\n%s", scope, storageKey)
+		}
+	}
+	persist := appMethodSource(t, appJS, "persistHumanAccessTokens(gameId, playerAccess = [])")
+	for _, requirement := range []string{
+		`access?.control !== "human"`,
+		`access.accessToken`,
+		`localStorage.setItem`,
+		`this.playerAccessStorageKey(gameId, access.playerId)`,
+	} {
+		if !strings.Contains(persist, requirement) {
+			t.Errorf("human access token persistence must include %q; source:\n%s", requirement, persist)
+		}
+	}
+
+	api := appMethodSource(t, appJS, "async api(path, options = {})")
+	for _, requirement := range []string{
+		`(placements|activate|actions)$/`,
+		`(placements|activate|actions|rewind)$`,
+		`try {`,
+		`JSON.parse(request.body)`,
+		`body = null`,
+		`this.playerAccessToken(gameId, body.playerId)`,
+		`if (token) headers.set("Authorization", ` + "`Bearer ${token}`" + `)`,
+	} {
+		if !strings.Contains(api, requirement) {
+			t.Errorf("authenticated mutation wiring must include %q; source:\n%s", requirement, api)
+		}
+	}
+
+	showKeys := appMethodSource(t, appJS, "showRemoteJoinKeys(playerAccess = [])")
+	for _, requirement := range []string{
+		`access?.control === "remote"`,
+		`access.joinKey`,
+		`this.remoteJoinKeysOpen = this.remoteJoinKeys.length > 0`,
+	} {
+		if !strings.Contains(showKeys, requirement) {
+			t.Errorf("remote join-key display must include %q; source:\n%s", requirement, showKeys)
+		}
+	}
+	if strings.Contains(showKeys, "location") || strings.Contains(showKeys, "URL") {
+		t.Errorf("remote join keys must not be written to a URL; source:\n%s", showKeys)
+	}
+
+	copyKey := appMethodSource(t, appJS, "async copyRemoteJoinKey(access)")
+	for _, requirement := range []string{
+		`navigator.clipboard.writeText(access.joinKey)`,
+		`"Copied."`,
+		`"Copy failed. Select and copy the key manually."`,
+	} {
+		if !strings.Contains(copyKey, requirement) {
+			t.Errorf("join-key copy feedback must include %q; source:\n%s", requirement, copyKey)
+		}
+	}
+}
+
 func TestSpecialRuleUIBehaviorOrdering(t *testing.T) {
 	root := repoRoot(t)
 	appJS := mustReadFile(t, filepath.Join(root, "web/static/app.js"))

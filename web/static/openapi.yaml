@@ -16,6 +16,8 @@ servers:
 tags:
   - name: Games
     description: Game lifecycle and state inspection.
+  - name: Army Templates
+    description: Portable army-template import and export.
   - name: Play
     description: Version-checked gameplay operations.
   - name: Events
@@ -23,12 +25,69 @@ tags:
   - name: Description
     description: Machine-readable API description.
 paths:
+  /api/army-templates/import:
+    post:
+      tags: [Army Templates]
+      operationId: importArmyTemplate
+      summary: Import an army template JSON document
+      description: Validates and atomically creates a new template with new internal IDs. Unit references and officer attachments use portable `ref` values.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArmyTemplateFile'
+      responses:
+        '201':
+          description: Template imported.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArmyTemplateImportResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/army-templates/{id}/export:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Opaque army-template identifier.
+        schema:
+          type: string
+          minLength: 1
+    get:
+      tags: [Army Templates]
+      operationId: exportArmyTemplate
+      summary: Export an army template JSON document
+      description: Returns the portable document directly and supplies a `.json` filename in `Content-Disposition`.
+      responses:
+        '200':
+          description: Portable army-template JSON document.
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+              description: Attachment filename suitable for saving the document.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArmyTemplateFile'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /api/games:
     post:
       tags: [Games]
       operationId: createGame
       summary: Create a game
-      description: Creates and persists a new game from direct unit setup, stored armies, or unit arrays.
+      description: |
+        Creates and persists a new game from direct unit setup, stored armies, or unit arrays.
+        Set either player control to `remote` to enable protected seats. A protected game's
+        response returns each human seat's bearer token and each remote seat's one-time join
+        key exactly once in `playerAccess`; exchange all credentials only over HTTPS.
       requestBody:
         required: true
         content:
@@ -57,6 +116,39 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GameListResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/games/join:
+    post:
+      tags: [Games]
+      operationId: joinGame
+      summary: Join a remote-controlled game seat
+      description: |
+        Atomically consumes a one-time join key and returns the game, assigned `playerId`,
+        a new bearer `accessToken`, current state version, and normalized decision. The same
+        join key cannot be used twice. Submit the key and receive the token only over HTTPS.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JoinGameRequest'
+      responses:
+        '200':
+          description: Remote seat joined.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameStateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '500':
           $ref: '#/components/responses/InternalError'
   /api/games/{id}:
@@ -111,6 +203,9 @@ paths:
       operationId: placeUnit
       summary: Place a unit
       description: Places the next eligible unit during setup. The expected version must match exactly.
+      security:
+        - PlayerBearer: []
+        - {}
       requestBody:
         required: true
         content:
@@ -126,6 +221,8 @@ paths:
                 $ref: '#/components/schemas/GameStateResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -140,6 +237,9 @@ paths:
       operationId: activateUnit
       summary: Attempt to activate a unit
       description: Attempts the activation and returns its roll, action record, and next decision.
+      security:
+        - PlayerBearer: []
+        - {}
       requestBody:
         required: true
         content:
@@ -155,6 +255,8 @@ paths:
                 $ref: '#/components/schemas/GameStateResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -169,6 +271,9 @@ paths:
       operationId: applyGameAction
       summary: Apply a game action
       description: Applies a legal action to the current activation or resolves a pending choice.
+      security:
+        - PlayerBearer: []
+        - {}
       requestBody:
         required: true
         content:
@@ -184,6 +289,8 @@ paths:
                 $ref: '#/components/schemas/GameStateResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -338,6 +445,12 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 components:
+  securitySchemes:
+    PlayerBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: Miniswar player access token
+      description: Required for the request body playerId when the game has remote access enabled.
   parameters:
     GameId:
       name: id
@@ -371,6 +484,16 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: The protected player seat requires a valid bearer access token, or the join key is invalid or already consumed.
+      headers:
+        WWW-Authenticate:
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
     NotFound:
       description: Game, step, or snapshot does not exist.
       content:
@@ -392,6 +515,80 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
   schemas:
+    ArmyTemplateFile:
+      type: object
+      additionalProperties: false
+      required: [format, version, name, targetPoints, units]
+      properties:
+        format:
+          type: string
+          const: miniswar-army-template
+        version:
+          type: integer
+          const: 1
+        name:
+          type: string
+        targetPoints:
+          type: integer
+          minimum: 0
+        units:
+          type: array
+          items:
+            $ref: '#/components/schemas/ArmyTemplateFileUnit'
+    ArmyTemplateFileUnit:
+      type: object
+      additionalProperties: false
+      required: [ref, catalogUnitId, defaultMoniker, miniCount]
+      properties:
+        ref:
+          type: string
+          minLength: 1
+          description: Unique identifier within this file.
+        catalogUnitId:
+          type: string
+          minLength: 1
+        defaultMoniker:
+          type: string
+        miniCount:
+          type: integer
+          minimum: 1
+        attachedToRef:
+          type: [string, 'null']
+          description: Portable `ref` of the parent unit for an attached officer.
+    ArmyTemplateImportResponse:
+      type: object
+      additionalProperties: false
+      required: [ok, template, messages]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        template:
+          $ref: '#/components/schemas/ArmyTemplateResource'
+        messages:
+          type: array
+          items:
+            type: string
+    ArmyTemplateResource:
+      type: object
+      additionalProperties: true
+      required: [id, name, targetPoints]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        targetPoints:
+          type: integer
+          minimum: 0
+        totalPoints:
+          type: integer
+          minimum: 0
+        units:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
     ExpectedStateVersion:
       type: integer
       format: int64
@@ -511,6 +708,11 @@ components:
         - discorporate
         - fire_breath
         - poisonous_breath
+    PlayerControl:
+      type: string
+      enum: [human, remote]
+      default: human
+      description: Human seats belong to the creator; remote seats receive a one-time join key.
     Setup:
       type: object
       additionalProperties: false
@@ -539,6 +741,10 @@ components:
         player2ArmyId:
           type: string
           minLength: 1
+        player1Control:
+          $ref: '#/components/schemas/PlayerControl'
+        player2Control:
+          $ref: '#/components/schemas/PlayerControl'
         battlemapId:
           type: string
           minLength: 1
@@ -611,6 +817,34 @@ components:
         equipment:
           type: array
           items: {type: string}
+    JoinGameRequest:
+      type: object
+      additionalProperties: false
+      required: [joinKey]
+      properties:
+        joinKey:
+          type: string
+          minLength: 1
+          writeOnly: true
+    PlayerAccessCredential:
+      type: object
+      additionalProperties: false
+      required: [playerId, control]
+      properties:
+        playerId:
+          type: integer
+          minimum: 1
+          maximum: 2
+        control:
+          $ref: '#/components/schemas/PlayerControl'
+        joinKey:
+          type: string
+          readOnly: true
+          description: One-time remote-seat join key. Present only in the protected create-game response.
+        accessToken:
+          type: string
+          readOnly: true
+          description: Bearer credential for a human creator seat. Present only in the protected create-game response.
     GameStateResponse:
       type: object
       additionalProperties: false
@@ -655,6 +889,21 @@ components:
         errors:
           type: array
           items: {type: string}
+        playerId:
+          type: integer
+          minimum: 1
+          maximum: 2
+          description: Assigned seat in a successful join response.
+        accessToken:
+          type: string
+          readOnly: true
+          description: New bearer credential returned exactly once by a successful join.
+        playerAccess:
+          type: array
+          readOnly: true
+          description: One-time creator credentials returned only when creating a remote-enabled game.
+          items:
+            $ref: '#/components/schemas/PlayerAccessCredential'
     PreviewResponse:
       allOf:
         - $ref: '#/components/schemas/GameStateResponse'

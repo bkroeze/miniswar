@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -59,6 +60,29 @@ type ArmyTemplateUnit struct {
 	AttachedToUnitID *string     `json:"attachedToUnitId"`
 	SortOrder        int         `json:"sortOrder"`
 	CatalogUnit      CatalogUnit `json:"catalogUnit"`
+}
+
+const (
+	ArmyTemplateFileFormat  = "miniswar-army-template"
+	ArmyTemplateFileVersion = 1
+)
+
+var ErrInvalidArmyTemplateFile = errors.New("invalid army template file")
+
+type ArmyTemplateFile struct {
+	Format       string                 `json:"format"`
+	Version      int                    `json:"version"`
+	Name         string                 `json:"name"`
+	TargetPoints int                    `json:"targetPoints"`
+	Units        []ArmyTemplateFileUnit `json:"units"`
+}
+
+type ArmyTemplateFileUnit struct {
+	Ref            string  `json:"ref"`
+	CatalogUnitID  string  `json:"catalogUnitId"`
+	DefaultMoniker string  `json:"defaultMoniker"`
+	MiniCount      int     `json:"miniCount"`
+	AttachedToRef  *string `json:"attachedToRef,omitempty"`
 }
 
 type Army struct {
@@ -237,6 +261,134 @@ func (s *Store) GetArmyTemplate(id string) (ArmyTemplate, error) {
 	}
 	t.TotalPoints, _ = s.templatePoints(id)
 	return t, nil
+}
+
+func (s *Store) ExportArmyTemplate(id string) (ArmyTemplateFile, error) {
+	template, err := s.GetArmyTemplate(id)
+	if err != nil {
+		return ArmyTemplateFile{}, err
+	}
+	file := ArmyTemplateFile{
+		Format:       ArmyTemplateFileFormat,
+		Version:      ArmyTemplateFileVersion,
+		Name:         template.Name,
+		TargetPoints: template.TargetPoints,
+		Units:        make([]ArmyTemplateFileUnit, len(template.Units)),
+	}
+	refs := make(map[string]string, len(template.Units))
+	for index, unit := range template.Units {
+		refs[unit.ID] = fmt.Sprintf("unit-%d", index+1)
+	}
+	for index, unit := range template.Units {
+		fileUnit := ArmyTemplateFileUnit{
+			Ref:            refs[unit.ID],
+			CatalogUnitID:  unit.CatalogUnitID,
+			DefaultMoniker: unit.DefaultMoniker,
+			MiniCount:      unit.MiniCount,
+		}
+		if unit.AttachedToUnitID != nil {
+			parentRef, ok := refs[*unit.AttachedToUnitID]
+			if !ok {
+				return ArmyTemplateFile{}, invalidArmyTemplateFile("unit %q refers to missing parent %q", unit.ID, *unit.AttachedToUnitID)
+			}
+			fileUnit.AttachedToRef = &parentRef
+		}
+		file.Units[index] = fileUnit
+	}
+	return file, nil
+}
+
+func (s *Store) ImportArmyTemplate(file ArmyTemplateFile) (ArmyTemplate, error) {
+	if file.Format != ArmyTemplateFileFormat {
+		return ArmyTemplate{}, invalidArmyTemplateFile("format must be %q", ArmyTemplateFileFormat)
+	}
+	if file.Version != ArmyTemplateFileVersion {
+		return ArmyTemplate{}, invalidArmyTemplateFile("version must be %d", ArmyTemplateFileVersion)
+	}
+
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+
+	templateID := newID("tpl")
+	unitIDs := make(map[string]string, len(file.Units))
+	units := make([]ArmyTemplateUnit, len(file.Units))
+	for index, fileUnit := range file.Units {
+		ref := strings.TrimSpace(fileUnit.Ref)
+		if ref == "" {
+			return ArmyTemplate{}, invalidArmyTemplateFile("units[%d].ref is required", index)
+		}
+		if _, exists := unitIDs[ref]; exists {
+			return ArmyTemplate{}, invalidArmyTemplateFile("unit ref %q is duplicated", ref)
+		}
+		catalog, err := s.GetCatalogUnit(fileUnit.CatalogUnitID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ArmyTemplate{}, invalidArmyTemplateFile("catalog unit %q was not found", fileUnit.CatalogUnitID)
+		}
+		if err != nil {
+			return ArmyTemplate{}, err
+		}
+		if fileUnit.MiniCount < 1 || validMiniCount(catalog, fileUnit.MiniCount) != fileUnit.MiniCount {
+			return ArmyTemplate{}, invalidArmyTemplateFile("unit %q has invalid miniCount %d", ref, fileUnit.MiniCount)
+		}
+		unitID := newID("tunit")
+		unitIDs[ref] = unitID
+		units[index] = ArmyTemplateUnit{
+			ID:             unitID,
+			TemplateID:     templateID,
+			CatalogUnitID:  catalog.ID,
+			DefaultMoniker: cleanName(fileUnit.DefaultMoniker, catalog.UnitName),
+			MiniCount:      fileUnit.MiniCount,
+			SortOrder:      index + 1,
+			CatalogUnit:    catalog,
+		}
+	}
+	for index, fileUnit := range file.Units {
+		if fileUnit.AttachedToRef == nil {
+			continue
+		}
+		parentID, ok := unitIDs[strings.TrimSpace(*fileUnit.AttachedToRef)]
+		if !ok {
+			return ArmyTemplate{}, invalidArmyTemplateFile("unit ref %q refers to missing parent %q", fileUnit.Ref, *fileUnit.AttachedToRef)
+		}
+		units[index].AttachedToUnitID = &parentID
+	}
+	if err := validateTemplateAttachments(units); err != nil {
+		return ArmyTemplate{}, fmt.Errorf("%w: %v", ErrInvalidArmyTemplateFile, err)
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return ArmyTemplate{}, err
+	}
+	defer tx.Rollback()
+	timestamp := now()
+	if _, err := tx.Exec(`insert into army_templates(id, name, target_points, created_at, updated_at) values (?, ?, ?, ?, ?)`,
+		templateID, cleanName(file.Name, "Imported Template"), max(0, file.TargetPoints), timestamp, timestamp); err != nil {
+		return ArmyTemplate{}, err
+	}
+	for _, unit := range units {
+		if _, err := tx.Exec(`insert into army_template_units(id, template_id, catalog_unit_id, default_moniker, mini_count, attached_to_unit_id, sort_order, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			unit.ID, templateID, unit.CatalogUnitID, unit.DefaultMoniker, unit.MiniCount, nil, unit.SortOrder, timestamp, timestamp); err != nil {
+			return ArmyTemplate{}, err
+		}
+	}
+	for _, unit := range units {
+		if unit.AttachedToUnitID == nil {
+			continue
+		}
+		if _, err := tx.Exec(`update army_template_units set attached_to_unit_id = ? where id = ?`, *unit.AttachedToUnitID, unit.ID); err != nil {
+			return ArmyTemplate{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return ArmyTemplate{}, err
+	}
+	return s.GetArmyTemplate(templateID)
+}
+
+func invalidArmyTemplateFile(format string, args ...any) error {
+	allArgs := append([]any{ErrInvalidArmyTemplateFile}, args...)
+	return fmt.Errorf("%w: "+format, allArgs...)
 }
 
 func (s *Store) UpdateArmyTemplate(id, name string, targetPoints int) (ArmyTemplate, error) {

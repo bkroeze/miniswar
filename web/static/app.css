@@ -87,6 +87,8 @@ select {
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,
+.remote-access-list code:focus-visible,
+.remote-access-modal:focus-visible,
 [role="button"]:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
@@ -444,6 +446,12 @@ label {
   gap: 0.25rem;
   color: var(--muted);
   font-size: 0.9rem;
+}
+
+.seat-control-help {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--font-size-xs);
 }
 
 .arena-panel {
@@ -978,6 +986,61 @@ label {
 .modal-status {
   margin: 0.75rem 0;
   color: var(--muted);
+}
+
+.remote-access-modal {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.remote-access-modal .modal-header {
+  margin-bottom: 0;
+}
+
+.remote-access-list {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.remote-access-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-2);
+  align-items: center;
+  padding: var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.remote-access-list strong {
+  grid-column: 1 / -1;
+}
+
+.remote-access-list code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  color: var(--ink);
+  user-select: all;
+}
+
+.copy-status {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: var(--font-size-xs);
+}
+
+.remote-access-warning {
+  padding: var(--space-3);
+  border: 1px solid var(--red);
+  border-radius: var(--radius-md);
+  color: var(--ink);
 }
 
 .games-table {

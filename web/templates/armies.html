@@ -106,7 +106,12 @@
           </label>
         </div>
         <p class="points-warning" :class="{ off: entityPoints(selected) === selected.targetPoints }" x-text="pointsLine()"></p>
-        <button type="button" x-show="mode === 'template'" @click="createArmyFromSelected()">Create Roster From Template</button>
+        <div class="modal-actions" x-show="mode === 'template'" x-cloak>
+          <input id="army-template-json-file" name="army-template-json-file" type="file" accept=".json,application/json" x-ref="templateJSONFile" @change="loadTemplateJSON($event)" aria-label="Load army template JSON file" :disabled="Boolean(templateJSONBusy)" hidden>
+          <button id="load-template-json" name="load-template-json" type="button" @click="chooseTemplateJSONFile()" :disabled="Boolean(templateJSONBusy)" x-text="templateJSONBusy === 'load' ? 'Loading JSON…' : 'Load JSON'">Load JSON</button>
+          <button id="save-template-json" name="save-template-json" type="button" @click="saveTemplateJSON()" :disabled="Boolean(templateJSONBusy)" x-text="templateJSONBusy === 'save' ? 'Saving JSON…' : 'Save JSON'">Save JSON</button>
+          <button type="button" @click="createArmyFromSelected()" :disabled="Boolean(templateJSONBusy)">Create Roster From Template</button>
+        </div>
 
         <ol class="roster-units">
           <template x-for="group in rosterDisplayGroups()" :key="group.id">

@@ -177,8 +177,11 @@ func TestOpenAPIRoute(t *testing.T) {
 	if got := res.Header().Get("Cache-Control"); got != "no-store" {
 		t.Fatalf("Cache-Control = %q, want no-store", got)
 	}
-	if body := res.Body.String(); !strings.Contains(body, "openapi:") || !strings.Contains(body, "/api/games/{id}/preview:") {
-		t.Fatalf("OpenAPI response is missing the document or preview route:\n%s", body)
+	body := res.Body.String()
+	if !strings.Contains(body, "openapi:") || !strings.Contains(body, "/api/games/{id}/preview:") ||
+		!strings.Contains(body, "/api/games/join:") || !strings.Contains(body, "PlayerBearer:") ||
+		!strings.Contains(body, "/api/army-templates/import:") || !strings.Contains(body, "/api/army-templates/{id}/export:") {
+		t.Fatalf("OpenAPI response is missing a documented API route:\n%s", body)
 	}
 }
 

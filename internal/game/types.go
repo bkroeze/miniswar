@@ -18,6 +18,9 @@ const (
 
 	ChoiceDecline = "decline"
 
+	PlayerControlHuman  = "human"
+	PlayerControlRemote = "remote"
+
 	CombatChoicePushback150 = "pushback_150"
 	CombatChoiceWithdraw25  = "withdraw_25"
 	CombatChoiceDecline     = "decline"
@@ -51,14 +54,16 @@ type BaseSize struct {
 }
 
 type Setup struct {
-	Player1       UnitSetup   `json:"player1"`
-	Player2       UnitSetup   `json:"player2"`
-	Player1Units  []UnitSetup `json:"player1Units,omitempty"`
-	Player2Units  []UnitSetup `json:"player2Units,omitempty"`
-	Player1ArmyID string      `json:"player1ArmyId,omitempty"`
-	Player2ArmyID string      `json:"player2ArmyId,omitempty"`
-	BattlemapID   string      `json:"battlemapId,omitempty"`
-	Battlemap     Battlemap   `json:"battlemap,omitempty"`
+	Player1        UnitSetup   `json:"player1"`
+	Player2        UnitSetup   `json:"player2"`
+	Player1Units   []UnitSetup `json:"player1Units,omitempty"`
+	Player2Units   []UnitSetup `json:"player2Units,omitempty"`
+	Player1ArmyID  string      `json:"player1ArmyId,omitempty"`
+	Player2ArmyID  string      `json:"player2ArmyId,omitempty"`
+	BattlemapID    string      `json:"battlemapId,omitempty"`
+	Battlemap      Battlemap   `json:"battlemap,omitempty"`
+	Player1Control string      `json:"player1Control,omitempty"`
+	Player2Control string      `json:"player2Control,omitempty"`
 }
 
 type UnitSetup struct {
@@ -500,6 +505,13 @@ type SnapshotRecord struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 
+type PlayerAccessCredential struct {
+	PlayerID    int    `json:"playerId"`
+	Control     string `json:"control"`
+	JoinKey     string `json:"joinKey,omitempty"`
+	AccessToken string `json:"accessToken,omitempty"`
+}
+
 type APIResponse struct {
 	OK           bool           `json:"ok"`
 	Game         *Game          `json:"game,omitempty"`
@@ -513,9 +525,12 @@ type APIResponse struct {
 	// LegalActionDetails carries complete request options and constraints for automation clients.
 	LegalActionDetails []LegalAction `json:"legalActionDetails,omitempty"`
 	// ReadOnly marks historical step responses that clients should not mutate.
-	ReadOnly bool     `json:"readOnly,omitempty"`
-	Messages []string `json:"messages"`
-	Errors   []string `json:"errors,omitempty"`
+	ReadOnly     bool                     `json:"readOnly,omitempty"`
+	Messages     []string                 `json:"messages"`
+	Errors       []string                 `json:"errors,omitempty"`
+	PlayerID     int                      `json:"playerId,omitempty"`
+	AccessToken  string                   `json:"accessToken,omitempty"`
+	PlayerAccess []PlayerAccessCredential `json:"playerAccess,omitempty"`
 }
 
 type GameSummary struct {

@@ -64,7 +64,9 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("DELETE /api/battlemaps/{id}", s.deleteBattlemap)
 	mux.HandleFunc("GET /api/army-templates", s.listArmyTemplates)
 	mux.HandleFunc("POST /api/army-templates", s.createArmyTemplate)
+	mux.HandleFunc("POST /api/army-templates/import", s.importArmyTemplate)
 	mux.HandleFunc("GET /api/army-templates/{id}", s.getArmyTemplate)
+	mux.HandleFunc("GET /api/army-templates/{id}/export", s.exportArmyTemplate)
 	mux.HandleFunc("PATCH /api/army-templates/{id}", s.updateArmyTemplate)
 	mux.HandleFunc("POST /api/army-templates/{id}/units", s.addTemplateUnit)
 	mux.HandleFunc("PATCH /api/army-templates/{id}/units/{unitID}", s.updateTemplateUnit)
@@ -78,6 +80,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("PATCH /api/armies/{id}/units/{unitID}", s.updateArmyUnit)
 	mux.HandleFunc("DELETE /api/armies/{id}/units/{unitID}", s.deleteArmyUnit)
 	mux.HandleFunc("POST /api/games", s.createGame)
+	mux.HandleFunc("POST /api/games/join", s.joinGame)
 	mux.HandleFunc("GET /api/games", s.listGames)
 	mux.HandleFunc("GET /api/games/{id}", s.getGame)
 	mux.HandleFunc("GET /api/games/{id}/steps/{step}", s.getGameStep)
@@ -126,6 +129,10 @@ func (s *Server) createGame(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
+	if err := normalizePlayerControls(&req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
 	if req.Player1ArmyID != "" {
 		units, ok := s.gameArmyUnitSetups(w, req.Player1ArmyID, 1)
 		if !ok {
@@ -167,16 +174,22 @@ func (s *Server) createGame(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	if err := s.store.SaveGame(g); err != nil {
+	access, credentials, err := newGamePlayerAccess(g.ID, req)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	if err := s.store.SaveSnapshot(g.ID, -1, snap); err != nil {
+	if err := s.store.CreateGame(g, snap, access); err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
 	s.publishGame(g)
-	writeJSON(w, http.StatusCreated, gameResponse(g, nil, nil, []string{"Game created."}))
+	response := gameResponse(g, nil, nil, []string{"Game created."})
+	response.PlayerAccess = credentials
+	if len(credentials) > 0 {
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	writeJSON(w, http.StatusCreated, response)
 }
 
 func (s *Server) gameArmyUnitSetups(w http.ResponseWriter, armyID string, playerID int) ([]game.UnitSetup, bool) {
@@ -277,6 +290,9 @@ func (s *Server) placeUnit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
+	if !s.authorizePlayerMutation(w, r, g.ID, req.PlayerID) {
+		return
+	}
 	if !requireStateVersion(w, g, req.ExpectedStateVersion) {
 		return
 	}
@@ -310,6 +326,9 @@ func (s *Server) activate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
+	if !s.authorizePlayerMutation(w, r, g.ID, req.PlayerID) {
+		return
+	}
 	if !requireStateVersion(w, g, req.ExpectedStateVersion) {
 		return
 	}
@@ -341,6 +360,9 @@ func (s *Server) action(w http.ResponseWriter, r *http.Request) {
 	var req game.ActionRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if !s.authorizePlayerMutation(w, r, g.ID, req.PlayerID) {
 		return
 	}
 	if !requireStateVersion(w, g, req.ExpectedStateVersion) {
@@ -557,6 +579,55 @@ func (s *Server) getArmyTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "template": t, "messages": []string{}})
+}
+
+func (s *Server) exportArmyTemplate(w http.ResponseWriter, r *http.Request) {
+	file, err := s.store.ExportArmyTemplate(r.PathValue("id"))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeErrorMessage(w, http.StatusNotFound, missingResource("army template", r.PathValue("id")))
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, armyTemplateFilename(file.Name)))
+	writeJSON(w, http.StatusOK, file)
+}
+
+func (s *Server) importArmyTemplate(w http.ResponseWriter, r *http.Request) {
+	var file store.ArmyTemplateFile
+	if err := json.NewDecoder(r.Body).Decode(&file); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	template, err := s.store.ImportArmyTemplate(file)
+	if err != nil {
+		if errors.Is(err, store.ErrInvalidArmyTemplateFile) {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "template": template, "messages": []string{"Template imported."}})
+}
+
+func armyTemplateFilename(name string) string {
+	filename := strings.Trim(strings.Map(func(char rune) rune {
+		switch {
+		case char >= 'a' && char <= 'z', char >= 'A' && char <= 'Z', char >= '0' && char <= '9', char == '-', char == '_':
+			return char
+		case char == ' ', char == '.':
+			return '-'
+		default:
+			return -1
+		}
+	}, name), "-_")
+	if filename == "" {
+		filename = "army-template"
+	}
+	return filename + ".json"
 }
 
 func (s *Server) updateArmyTemplate(w http.ResponseWriter, r *http.Request) {

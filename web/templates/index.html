@@ -305,6 +305,13 @@
               </template>
             </select>
           </label>
+          <label>Seat control
+            <select x-model="setup.player1Control" aria-describedby="player-1-control-help">
+              <option value="human">Human</option>
+              <option value="remote">Remote</option>
+            </select>
+          </label>
+          <p id="player-1-control-help" class="seat-control-help">Remote seats receive a one-time join key after creation.</p>
           <ol class="setup-units" x-show="!setup.player1ArmyId">
             <template x-for="(unit, index) in setup.player1.units" :key="`p1-${index}`">
               <li>
@@ -350,6 +357,13 @@
               </template>
             </select>
           </label>
+          <label>Seat control
+            <select x-model="setup.player2Control" aria-describedby="player-2-control-help">
+              <option value="human">Human</option>
+              <option value="remote">Remote</option>
+            </select>
+          </label>
+          <p id="player-2-control-help" class="seat-control-help">Remote seats receive a one-time join key after creation.</p>
           <ol class="setup-units" x-show="!setup.player2ArmyId">
             <template x-for="(unit, index) in setup.player2.units" :key="`p2-${index}`">
               <li>
@@ -388,6 +402,29 @@
       </div>
       <div class="modal-actions">
         <button type="button" @click="createGame()">Confirm</button>
+      </div>
+    </section>
+  </div>
+
+  <div class="modal-backdrop" x-show="remoteJoinKeysOpen" x-cloak>
+    <section class="modal remote-access-modal" role="dialog" aria-modal="true" aria-labelledby="remote-access-title" aria-describedby="remote-access-guidance" x-ref="remoteJoinKeysDialog" tabindex="-1">
+      <div class="modal-header">
+        <h2 id="remote-access-title">Remote player access</h2>
+      </div>
+      <p id="remote-access-guidance">Share each key only with its intended player. These keys are shown once and grant control of that seat.</p>
+      <ol class="remote-access-list">
+        <template x-for="access in remoteJoinKeys" :key="access.playerId">
+          <li>
+            <strong x-text="`Player ${access.playerId}`"></strong>
+            <code tabindex="0" x-text="access.joinKey" :aria-label="`Player ${access.playerId} remote join key`"></code>
+            <button type="button" @click="copyRemoteJoinKey(access)" :aria-label="`Copy Player ${access.playerId} remote join key`">Copy key</button>
+            <span class="copy-status" role="status" aria-live="polite" x-text="remoteJoinKeyCopyStatus[access.playerId] || ''"></span>
+          </li>
+        </template>
+      </ol>
+      <p class="remote-access-warning"><strong>Store these keys now.</strong> They will not appear again after this dialog is closed.</p>
+      <div class="modal-actions">
+        <button type="button" @click="dismissRemoteJoinKeys()">Done</button>
       </div>
     </section>
   </div>

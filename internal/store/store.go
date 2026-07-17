@@ -107,6 +107,19 @@ create table if not exists snapshots (
   created_at text not null,
   primary key (game_id, action_index)
 );
+create table if not exists game_player_access (
+  game_id text not null references games(id) on delete cascade,
+  player_id integer not null check (player_id in (1, 2)),
+  control text not null check (control in ('human', 'remote')),
+  join_key_hash text,
+  access_token_hash text,
+  joined_at text,
+  created_at text not null,
+  updated_at text not null,
+  primary key (game_id, player_id)
+);
+create unique index if not exists game_player_access_join_key_hash on game_player_access(join_key_hash) where join_key_hash is not null;
+create unique index if not exists game_player_access_token_hash on game_player_access(access_token_hash) where access_token_hash is not null;
 create table if not exists battlemaps (
   id text primary key,
   name text not null,

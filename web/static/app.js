@@ -10,6 +10,10 @@ function createMiniswarApp() {
     setupSidebarCollapsed: false,
     newGameConfigOpen: false,
     loadGamesOpen: false,
+    remoteJoinKeysOpen: false,
+    remoteJoinKeys: [],
+    remoteJoinKeyCopyStatus: {},
+    playerAccessTokens: {},
     displayMode: "landing",
     gameReadOnly: false,
     savedGames: [],
@@ -26,6 +30,8 @@ function createMiniswarApp() {
       battlemapId: "old_road",
       player1ArmyId: "",
       player2ArmyId: "",
+      player1Control: "human",
+      player2Control: "human",
       player1: { base: "25x25", count: 12, units: [{ base: "25x25", count: 12 }] },
       player2: { base: "25x25", count: 10, units: [{ base: "25x25", count: 10 }] },
     },
@@ -97,9 +103,76 @@ function createMiniswarApp() {
         battlemapId: this.setup.battlemapId,
         player1ArmyId: this.setup.player1ArmyId,
         player2ArmyId: this.setup.player2ArmyId,
+        player1Control: this.setup.player1Control,
+        player2Control: this.setup.player2Control,
         player1Units: this.setup.player1ArmyId ? [] : this.setup.player1.units.map((unit) => ({ ...parseBase(unit.base), count: unit.count })),
         player2Units: this.setup.player2ArmyId ? [] : this.setup.player2.units.map((unit) => ({ ...parseBase(unit.base), count: unit.count })),
       };
+    },
+
+    playerAccessStorageKey(gameId, playerId) {
+      return `miniswar:game:${String(gameId)}:player:${String(playerId)}:access-token`;
+    },
+
+    persistHumanAccessTokens(gameId, playerAccess = []) {
+      if (!gameId) return;
+      for (const access of playerAccess) {
+        if (access?.control !== "human" || !access.accessToken) continue;
+        this.playerAccessTokens = {
+          ...this.playerAccessTokens,
+          [this.playerAccessStorageKey(gameId, access.playerId)]: access.accessToken,
+        };
+        try {
+          localStorage.setItem(this.playerAccessStorageKey(gameId, access.playerId), access.accessToken);
+        } catch {
+          // The in-memory copy keeps this tab usable when persistent storage is unavailable.
+        }
+      }
+    },
+
+    playerAccessToken(gameId, playerId) {
+      if (!gameId || playerId === undefined || playerId === null) return "";
+      const key = this.playerAccessStorageKey(gameId, playerId);
+      if (this.playerAccessTokens[key]) return this.playerAccessTokens[key];
+      try {
+        return localStorage.getItem(key) || "";
+      } catch {
+        return "";
+      }
+    },
+
+    showRemoteJoinKeys(playerAccess = []) {
+      this.remoteJoinKeys = playerAccess
+        .filter((access) => access?.control === "remote" && access.joinKey)
+        .map((access) => ({ playerId: access.playerId, joinKey: access.joinKey }));
+      this.remoteJoinKeyCopyStatus = {};
+      this.remoteJoinKeysOpen = this.remoteJoinKeys.length > 0;
+      if (this.remoteJoinKeysOpen) {
+        this.$nextTick(() => this.$refs.remoteJoinKeysDialog?.focus());
+      }
+    },
+
+    dismissRemoteJoinKeys() {
+      this.remoteJoinKeysOpen = false;
+      this.remoteJoinKeys = [];
+      this.remoteJoinKeyCopyStatus = {};
+    },
+
+    async copyRemoteJoinKey(access) {
+      if (!access?.joinKey) return;
+      try {
+        if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
+        await navigator.clipboard.writeText(access.joinKey);
+        this.remoteJoinKeyCopyStatus = {
+          ...this.remoteJoinKeyCopyStatus,
+          [access.playerId]: "Copied.",
+        };
+      } catch {
+        this.remoteJoinKeyCopyStatus = {
+          ...this.remoteJoinKeyCopyStatus,
+          [access.playerId]: "Copy failed. Select and copy the key manually.",
+        };
+      }
     },
 
     addSetupUnit(playerId) {
@@ -113,12 +186,15 @@ function createMiniswarApp() {
     },
 
     async createGame() {
+      this.dismissRemoteJoinKeys();
       await Promise.all([this.loadBattlemaps(), this.loadArmies()]);
       const response = await this.api("/api/games", {
         method: "POST",
         body: JSON.stringify(this.setupPayload()),
       });
       if (response.ok) {
+        this.persistHumanAccessTokens(response.game?.id, response.playerAccess || []);
+        this.showRemoteJoinKeys(response.playerAccess || []);
         this.newGameConfigOpen = false;
         await this.setGameFromResponse(response, { resetSelection: true, readOnly: false });
       }
@@ -566,16 +642,32 @@ function createMiniswarApp() {
     async api(path, options = {}) {
       const request = { ...options };
       const method = String(request.method || "GET").toUpperCase();
-      const gameMutation = /^\/api\/games\/[^/]+\/(placements|activate|actions|rewind)$/.test(path);
-      if (this.game && gameMutation && method === "POST" && request.body) {
-        const body = JSON.parse(request.body);
+      const versionedGameMutation = /^\/api\/games\/[^/]+\/(placements|activate|actions|rewind)$/.test(path);
+      const authenticatedPlayerMutation = path.match(/^\/api\/games\/([^/]+)\/(placements|activate|actions)$/);
+      let body = null;
+      if (method === "POST" && request.body && (versionedGameMutation || authenticatedPlayerMutation)) {
+        try {
+          const parsed = typeof request.body === "string" ? JSON.parse(request.body) : null;
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) body = parsed;
+        } catch {
+          body = null;
+        }
+      }
+      if (this.game && versionedGameMutation && body) {
         if (!body.expectedStateVersion) body.expectedStateVersion = this.game.stateVersion;
         request.body = JSON.stringify(body);
       }
-      const response = await fetch(path, {
-        headers: { "Content-Type": "application/json" },
-        ...request,
-      });
+
+      const headers = new Headers(request.headers || {});
+      if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+      if (authenticatedPlayerMutation && body) {
+        const gameId = this.game?.id || decodeURIComponent(authenticatedPlayerMutation[1]);
+        const token = this.playerAccessToken(gameId, body.playerId);
+        if (token) headers.set("Authorization", `Bearer ${token}`);
+      }
+      request.headers = headers;
+
+      const response = await fetch(path, request);
       const payload = await response.json();
       if (response.status === 409 && payload.game) {
         await this.setGameFromResponse(payload);
@@ -1851,6 +1943,7 @@ function createArmiesManager() {
     filters: { nation: "", terrain: "" },
     messages: [],
     joiningUnitId: "",
+    templateJSONBusy: "",
 
     async initArmies() {
       await Promise.all([this.loadFilters(), this.loadCatalog(), this.loadTemplates(), this.loadArmies()]);
@@ -1863,6 +1956,155 @@ function createArmiesManager() {
     async api(path, options = {}) {
       const response = await fetch(path, { headers: { "Content-Type": "application/json" }, ...options });
       return await response.json();
+    },
+
+    apiFeedback(payload) {
+      return [
+        ...(Array.isArray(payload?.messages) ? payload.messages : []),
+        ...(Array.isArray(payload?.errors) ? payload.errors : []),
+      ]
+        .filter((message) => typeof message === "string" && message.trim())
+        .map((message) => message.trim());
+    },
+
+    async readJSONResponse(response) {
+      try {
+        return await response.json();
+      } catch {
+        return null;
+      }
+    },
+
+    templateJSONFilename(response) {
+      const disposition = response.headers.get("Content-Disposition") || "";
+      const encodedMatch = disposition.match(/filename\*\s*=\s*(?:UTF-8'')?([^;]+)/i);
+      const filenameMatch = disposition.match(/filename\s*=\s*(?:"([^"]+)"|([^;]+))/i);
+      let filename = encodedMatch?.[1] || filenameMatch?.[1] || filenameMatch?.[2] || "";
+      filename = filename.trim().replace(/^["']|["']$/g, "");
+      try {
+        filename = decodeURIComponent(filename);
+      } catch {
+        filename = "";
+      }
+      filename = (filename.split(/[\\/]/).pop() || "")
+        .replace(/[\u0000-\u001f\u007f]/g, "")
+        .replace(/[<>:"|?*]/g, "-")
+        .trim();
+      if (!filename) {
+        const stem = String(this.selected?.name || "army-template")
+          .normalize("NFKD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .toLocaleLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-+|-+$/g, "");
+        filename = `${stem || "army-template"}.json`;
+      } else if (!filename.toLocaleLowerCase().endsWith(".json")) {
+        filename += ".json";
+      }
+      return filename;
+    },
+
+    chooseTemplateJSONFile() {
+      if (!this.selected || this.mode !== "template" || this.templateJSONBusy) return false;
+      this.$refs.templateJSONFile?.click();
+      return true;
+    },
+
+    async saveTemplateJSON() {
+      if (!this.selected || this.mode !== "template" || this.templateJSONBusy) return false;
+      const template = this.selected;
+      this.templateJSONBusy = "save";
+      this.messages = [];
+      try {
+        const response = await fetch(`/api/army-templates/${encodeURIComponent(template.id)}/export`, {
+          headers: { Accept: "application/json" },
+        });
+        if (!response.ok) {
+          const payload = await this.readJSONResponse(response);
+          const status = response.status ? ` (HTTP ${response.status})` : "";
+          this.messages = this.apiFeedback(payload);
+          if (!this.messages.length) this.messages = [`Could not save ${template.name} as JSON${status}.`];
+          return false;
+        }
+
+        const filename = this.templateJSONFilename(response);
+        const blob = await response.blob();
+        const objectURL = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = objectURL;
+        link.download = filename;
+        link.hidden = true;
+        try {
+          document.body.appendChild(link);
+          link.click();
+        } finally {
+          link.remove();
+          URL.revokeObjectURL(objectURL);
+        }
+        this.messages = [`Saved ${template.name} as ${filename}.`];
+        return true;
+      } catch (error) {
+        const detail = error instanceof Error && error.message ? `: ${error.message}` : "";
+        this.messages = [`Could not save ${template.name} as JSON${detail}.`];
+        return false;
+      } finally {
+        this.templateJSONBusy = "";
+      }
+    },
+
+    async loadTemplateJSON(event) {
+      const input = event?.target;
+      const file = input?.files?.[0];
+      if (!file) return false;
+      if (!this.selected || this.mode !== "template" || this.templateJSONBusy) {
+        input.value = "";
+        return false;
+      }
+
+      const fileLabel = file.name || "selected file";
+      this.templateJSONBusy = "load";
+      this.messages = [];
+      try {
+        let portableDocument;
+        try {
+          portableDocument = JSON.parse(await file.text());
+        } catch {
+          this.messages = [`${fileLabel} is not valid JSON. Choose a JSON file exported from an army template.`];
+          return false;
+        }
+
+        const response = await fetch("/api/army-templates/import", {
+          method: "POST",
+          headers: { Accept: "application/json", "Content-Type": "application/json" },
+          body: JSON.stringify(portableDocument),
+        });
+        const payload = await this.readJSONResponse(response);
+        if (!response.ok || !payload?.ok || !payload?.template?.id) {
+          const status = response.status ? ` (HTTP ${response.status})` : "";
+          this.messages = this.apiFeedback(payload);
+          if (!this.messages.length) this.messages = [`Could not load ${fileLabel}${status}.`];
+          return false;
+        }
+
+        await this.loadTemplates();
+        await this.selectTemplate(payload.template.id);
+        if (this.mode !== "template" || this.selectedId !== payload.template.id) {
+          this.messages = [`Imported ${payload.template.name || fileLabel}, but could not select the new template.`];
+          return false;
+        }
+        this.messages = [
+          `Loaded ${this.selected.name} from ${fileLabel}.`,
+          ...this.apiFeedback(payload),
+        ];
+        return true;
+      } catch (error) {
+        const detail = error instanceof Error && error.message ? `: ${error.message}` : "";
+        this.messages = [`Could not load ${fileLabel}${detail}.`];
+        return false;
+      } finally {
+        this.templateJSONBusy = "";
+        input.value = "";
+      }
     },
 
     async loadFilters() {

@@ -1402,6 +1402,116 @@ func TestPatchArmyTemplateMetadataPreservesOmittedFields(t *testing.T) {
 	}
 }
 
+func TestArmyTemplateJSONExportImportRoundTrip(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	parentCatalog := serverCatalogUnitNamed(t, st, "Dwarf", "Dwarf Warrior")
+	championCatalog := serverCatalogUnitNamed(t, st, "Dwarf", "Dwarf Champion")
+	template, err := st.CreateArmyTemplate("Dwarf Patrol", 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template, err = st.AddTemplateUnit(template.ID, parentCatalog.ID, "Iron Guard", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template, err = st.AddTemplateUnit(template.ID, championCatalog.ID, "Thane", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentID := template.Units[0].ID
+	template, err = st.UpdateTemplateUnitAttached(template.ID, template.Units[1].ID, "Thane", 1, &parentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := New(st, game.NewEngine(1)).Routes()
+	res := request(t, srv, http.MethodGet, "/api/army-templates/"+template.ID+"/export", "")
+	if res.Code != http.StatusOK {
+		t.Fatalf("export status %d: %s", res.Code, res.Body.String())
+	}
+	if got := res.Header().Get("Content-Disposition"); got != `attachment; filename="Dwarf-Patrol.json"` {
+		t.Fatalf("Content-Disposition = %q", got)
+	}
+	var exported store.ArmyTemplateFile
+	if err := json.Unmarshal(res.Body.Bytes(), &exported); err != nil {
+		t.Fatal(err)
+	}
+	if exported.Format != store.ArmyTemplateFileFormat || exported.Version != store.ArmyTemplateFileVersion ||
+		exported.Name != template.Name || exported.TargetPoints != template.TargetPoints || len(exported.Units) != 2 {
+		t.Fatalf("exported template = %#v", exported)
+	}
+	if exported.Units[0].Ref != "unit-1" || exported.Units[1].Ref != "unit-2" ||
+		exported.Units[1].AttachedToRef == nil || *exported.Units[1].AttachedToRef != exported.Units[0].Ref {
+		t.Fatalf("exported unit references = %#v", exported.Units)
+	}
+
+	res = request(t, srv, http.MethodPost, "/api/army-templates/import", res.Body.String())
+	if res.Code != http.StatusCreated {
+		t.Fatalf("import status %d: %s", res.Code, res.Body.String())
+	}
+	var importedResponse struct {
+		Template store.ArmyTemplate `json:"template"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &importedResponse); err != nil {
+		t.Fatal(err)
+	}
+	imported := importedResponse.Template
+	if imported.ID == template.ID || imported.Name != template.Name || imported.TargetPoints != template.TargetPoints || len(imported.Units) != 2 {
+		t.Fatalf("imported template = %#v", imported)
+	}
+	if imported.Units[0].DefaultMoniker != "Iron Guard" || imported.Units[1].DefaultMoniker != "Thane" ||
+		imported.Units[1].AttachedToUnitID == nil || *imported.Units[1].AttachedToUnitID != imported.Units[0].ID {
+		t.Fatalf("imported units = %#v", imported.Units)
+	}
+
+	res = request(t, srv, http.MethodGet, "/api/army-templates/"+imported.ID+"/export", "")
+	if res.Code != http.StatusOK {
+		t.Fatalf("re-export status %d: %s", res.Code, res.Body.String())
+	}
+	var reexported store.ArmyTemplateFile
+	if err := json.Unmarshal(res.Body.Bytes(), &reexported); err != nil {
+		t.Fatal(err)
+	}
+	wantJSON, err := json.Marshal(exported)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotJSON, err := json.Marshal(reexported)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotJSON, wantJSON) {
+		t.Fatalf("re-exported JSON = %s, want %s", gotJSON, wantJSON)
+	}
+}
+
+func TestArmyTemplateJSONImportRejectsInvalidFileAtomically(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	srv := New(st, game.NewEngine(1)).Routes()
+	body := `{"format":"miniswar-army-template","version":1,"name":"Broken","targetPoints":100,"units":[{"ref":"unit-1","catalogUnitId":"missing-catalog-unit","defaultMoniker":"Missing","miniCount":1}]}`
+	res := request(t, srv, http.MethodPost, "/api/army-templates/import", body)
+	if res.Code != http.StatusBadRequest || !strings.Contains(res.Body.String(), "missing-catalog-unit") {
+		t.Fatalf("invalid import status %d: %s", res.Code, res.Body.String())
+	}
+	templates, err := st.ListArmyTemplates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(templates) != 0 {
+		t.Fatalf("invalid import persisted templates: %#v", templates)
+	}
+}
+
 func TestPatchArmyMetadataPreservesOmittedFields(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "test.sqlite"))
 	if err != nil {

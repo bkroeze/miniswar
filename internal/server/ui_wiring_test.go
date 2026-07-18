@@ -275,8 +275,10 @@ func TestBrowserJoinAndSeatControlUIWiring(t *testing.T) {
 		`"/api/games/join"`,
 		`"/api/games/session"`,
 		`crypto.getRandomValues(bytes)`,
+		`const pendingJoin = this.pendingJoin(credential)`,
 		`this.persistPendingJoin(credential, this.joinRedemptionKey)`,
-		`if (isJoinKey && tokenPersisted) this.clearPendingJoin()`,
+		`if (isJoinKey && !this.persistPendingJoin(credential, this.joinRedemptionKey))`,
+		`if (isJoinKey && tokenPersisted) this.clearPendingJoin(credential)`,
 		`body: JSON.stringify({ joinKey: credential, redemptionKey: this.joinRedemptionKey })`,
 		"Authorization: `Bearer ${credential}`",
 		`const token = isAccessToken ? credential : response.accessToken`,
@@ -288,15 +290,21 @@ func TestBrowserJoinAndSeatControlUIWiring(t *testing.T) {
 			t.Errorf("join/session submission must include %q; source:\n%s", requirement, submitJoin)
 		}
 	}
-	pendingJoin := appMethodSource(t, appJS, "pendingJoin()")
-	for _, requirement := range []string{`sessionStorage.getItem`, `pending.joinKey.startsWith("join_")`, `/^redeem_[a-f0-9]{64}$/`} {
-		if !strings.Contains(pendingJoin, requirement) {
-			t.Errorf("pending join recovery must include %q; source:\n%s", requirement, pendingJoin)
+	pendingJoins := appMethodSource(t, appJS, "pendingJoins()")
+	for _, requirement := range []string{`sessionStorage.getItem`, `Array.isArray(stored)`, `pending.joinKey.startsWith("join_")`, `/^redeem_[a-f0-9]{64}$/`} {
+		if !strings.Contains(pendingJoins, requirement) {
+			t.Errorf("pending join recovery must include %q; source:\n%s", requirement, pendingJoins)
 		}
 	}
 	persistPendingJoin := appMethodSource(t, appJS, "persistPendingJoin(joinKey, redemptionKey)")
-	if !strings.Contains(persistPendingJoin, "sessionStorage.setItem") || !strings.Contains(persistPendingJoin, "JSON.stringify({ joinKey, redemptionKey })") {
+	if !strings.Contains(persistPendingJoin, "entry.joinKey === joinKey && entry.redemptionKey === redemptionKey") ||
+		!strings.Contains(persistPendingJoin, "entry.joinKey !== joinKey") || !strings.Contains(persistPendingJoin, "pending.push({ joinKey, redemptionKey })") ||
+		!strings.Contains(persistPendingJoin, "sessionStorage.setItem") || !strings.Contains(persistPendingJoin, "JSON.stringify(pending)") {
 		t.Errorf("pending join persistence must retain both retry secrets; source:\n%s", persistPendingJoin)
+	}
+	clearPendingJoin := appMethodSource(t, appJS, "clearPendingJoin(joinKey)")
+	if !strings.Contains(clearPendingJoin, "entry.joinKey !== joinKey") || !strings.Contains(clearPendingJoin, "JSON.stringify(pending)") {
+		t.Errorf("successful join cleanup must preserve unresolved join pairs; source:\n%s", clearPendingJoin)
 	}
 	openJoin := appMethodSource(t, appJS, "openJoinGame()")
 	if !strings.Contains(openJoin, "const pendingJoin = this.pendingJoin()") || !strings.Contains(openJoin, "this.joinCredential = pendingJoin.joinKey") {

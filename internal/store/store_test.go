@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -40,7 +41,7 @@ func TestEnsureSQLiteParentDirSkipsSQLiteDSNs(t *testing.T) {
 }
 
 func TestOpenConfiguresSQLiteBusyTimeout(t *testing.T) {
-	st, err := Open(filepath.Join(t.TempDir(), "busy.sqlite"))
+	st, err := Open("file:" + filepath.Join(t.TempDir(), "busy.sqlite") + "?_pragma=busy_timeout(1)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,6 +53,31 @@ func TestOpenConfiguresSQLiteBusyTimeout(t *testing.T) {
 	}
 	if timeout != 5000 {
 		t.Fatalf("busy timeout = %d, want 5000", timeout)
+	}
+}
+
+func TestSQLiteDSNReplacesEnforcedPragmas(t *testing.T) {
+	dsn := sqliteDSN("file:test.sqlite?cache=shared&_pragma=busy_timeout(1)&_pragma=foreign_keys(0)&_pragma=journal_mode(WAL)")
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pragmas := parsed.Query()["_pragma"]
+	counts := map[string]int{}
+	values := map[string]string{}
+	for _, pragma := range pragmas {
+		name := sqlitePragmaName(pragma)
+		counts[name]++
+		values[name] = pragma
+	}
+	if counts["busy_timeout"] != 1 || values["busy_timeout"] != "busy_timeout(5000)" {
+		t.Fatalf("busy-timeout pragmas = %v", pragmas)
+	}
+	if counts["foreign_keys"] != 1 || values["foreign_keys"] != "foreign_keys(1)" {
+		t.Fatalf("foreign-key pragmas = %v", pragmas)
+	}
+	if counts["journal_mode"] != 1 {
+		t.Fatalf("unrelated pragmas were not preserved: %v", pragmas)
 	}
 }
 

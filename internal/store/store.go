@@ -70,22 +70,36 @@ func ensureSQLiteParentDir(path string) error {
 }
 
 func sqliteDSN(path string) string {
-	if strings.HasPrefix(path, "file:") {
-		sep := "?"
-		if strings.Contains(path, "?") {
-			sep = "&"
-		}
-		return path + sep + "_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
-	}
 	if path == ":memory:" {
-		return fmt.Sprintf("file:miniswar-memory-%d?mode=memory&cache=shared&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)", atomic.AddUint64(&memoryStoreID, 1))
+		path = fmt.Sprintf("file:miniswar-memory-%d?mode=memory&cache=shared", atomic.AddUint64(&memoryStoreID, 1))
+	} else if !strings.HasPrefix(path, "file:") {
+		path = (&url.URL{Scheme: "file", Path: path}).String()
 	}
-	u := url.URL{Scheme: "file", Path: path}
+	u, err := url.Parse(path)
+	if err != nil {
+		return path
+	}
 	q := u.Query()
+	pragmas := q["_pragma"]
+	delete(q, "_pragma")
+	for _, pragma := range pragmas {
+		name := sqlitePragmaName(pragma)
+		if name != "foreign_keys" && name != "busy_timeout" {
+			q.Add("_pragma", pragma)
+		}
+	}
 	q.Add("_pragma", "foreign_keys(1)")
 	q.Add("_pragma", "busy_timeout(5000)")
 	u.RawQuery = q.Encode()
 	return u.String()
+}
+
+func sqlitePragmaName(pragma string) string {
+	name := strings.TrimSpace(pragma)
+	if separator := strings.IndexAny(name, "(="); separator >= 0 {
+		name = name[:separator]
+	}
+	return strings.ToLower(strings.TrimSpace(name))
 }
 
 func (s *Store) Close() error {

@@ -115,7 +115,7 @@ function createMiniswarApp() {
       this.joinGameError = "";
       try {
         if (isJoinKey && (this.joinRedemptionJoinKey !== credential || !this.joinRedemptionKey)) {
-          const pendingJoin = this.pendingJoin();
+          const pendingJoin = this.pendingJoin(credential);
           const bytes = new Uint8Array(32);
           if (pendingJoin?.joinKey === credential) this.joinRedemptionKey = pendingJoin.redemptionKey;
           else {
@@ -124,7 +124,10 @@ function createMiniswarApp() {
           }
           this.joinRedemptionJoinKey = credential;
         }
-        if (isJoinKey) this.persistPendingJoin(credential, this.joinRedemptionKey);
+        if (isJoinKey && !this.persistPendingJoin(credential, this.joinRedemptionKey)) {
+          this.joinGameError = "Unable to save join recovery credentials in this browser. Enable session storage and try again.";
+          return;
+        }
         const response = isAccessToken
           ? await this.api("/api/games/session", {
               headers: { Authorization: `Bearer ${credential}` },
@@ -146,7 +149,7 @@ function createMiniswarApp() {
           return;
         }
         const tokenPersisted = this.persistPlayerAccessToken(response.game.id, response.playerId, token);
-        if (isJoinKey && tokenPersisted) this.clearPendingJoin();
+        if (isJoinKey && tokenPersisted) this.clearPendingJoin(credential);
         this.enterGameDisplay();
         await this.setGameFromResponse(response, { resetSelection: true, readOnly: false });
         this.messages = [...(response.messages || []), ...(response.errors || [])];
@@ -296,31 +299,45 @@ function createMiniswarApp() {
       return "miniswar:pending-join";
     },
 
-    pendingJoin() {
+    pendingJoins() {
       try {
-        const pending = JSON.parse(sessionStorage.getItem(this.pendingJoinStorageKey()) || "null");
-        if (
-          typeof pending?.joinKey === "string" &&
-          pending.joinKey.startsWith("join_") &&
-          typeof pending?.redemptionKey === "string" &&
-          /^redeem_[a-f0-9]{64}$/.test(pending.redemptionKey)
-        ) return pending;
+        const stored = JSON.parse(sessionStorage.getItem(this.pendingJoinStorageKey()) || "[]");
+        const candidates = Array.isArray(stored) ? stored : [stored];
+        return candidates.filter(
+          (pending) =>
+            typeof pending?.joinKey === "string" &&
+            pending.joinKey.startsWith("join_") &&
+            typeof pending?.redemptionKey === "string" &&
+            /^redeem_[a-f0-9]{64}$/.test(pending.redemptionKey),
+        );
       } catch {}
-      return null;
+      return [];
+    },
+
+    pendingJoin(joinKey = "") {
+      const pending = this.pendingJoins();
+      if (joinKey) return pending.find((entry) => entry.joinKey === joinKey) || null;
+      return pending.at(-1) || null;
     },
 
     persistPendingJoin(joinKey, redemptionKey) {
       try {
-        sessionStorage.setItem(this.pendingJoinStorageKey(), JSON.stringify({ joinKey, redemptionKey }));
+        const stored = this.pendingJoins();
+        if (stored.some((entry) => entry.joinKey === joinKey && entry.redemptionKey === redemptionKey)) return true;
+        const pending = stored.filter((entry) => entry.joinKey !== joinKey);
+        pending.push({ joinKey, redemptionKey });
+        sessionStorage.setItem(this.pendingJoinStorageKey(), JSON.stringify(pending));
         return true;
       } catch {
         return false;
       }
     },
 
-    clearPendingJoin() {
+    clearPendingJoin(joinKey) {
       try {
-        sessionStorage.removeItem(this.pendingJoinStorageKey());
+        const pending = this.pendingJoins().filter((entry) => entry.joinKey !== joinKey);
+        if (pending.length) sessionStorage.setItem(this.pendingJoinStorageKey(), JSON.stringify(pending));
+        else sessionStorage.removeItem(this.pendingJoinStorageKey());
       } catch {}
     },
 

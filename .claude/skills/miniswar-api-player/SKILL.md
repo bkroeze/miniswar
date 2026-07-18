@@ -19,6 +19,9 @@ miniswar_curl() {
 miniswar_auth_config() {
   printf 'header = "Authorization: Bearer %s"\n' "$MINISWAR_TOKEN"
 }
+miniswar_admin_auth_config() {
+  printf 'header = "Authorization: Bearer %s"\n' "$MINISWAR_ADMIN_TOKEN"
+}
 ```
 
 The live OpenAPI document is authoritative:
@@ -57,16 +60,19 @@ A protected player seat uses an `mws_...` bearer token. Keep it in
 `MINISWAR_TOKEN`; never put a token or one-time key in a URL, file, commit, or final
 response. Use HTTPS for non-local servers.
 
-Exchange a `join_...` key; retrying returns the same access token:
+Exchange a `join_...` key with a client-generated redemption key. Preserve both until
+the response is safely parsed; retrying the same pair returns the same access token:
 
 ```sh
+: "${MINISWAR_REDEMPTION_KEY:=$(python3 -c 'import secrets; print("redeem_" + secrets.token_urlsafe(32))')}"
+export MINISWAR_REDEMPTION_KEY
 JOIN_RESPONSE=$(
-  python3 -c 'import json,os; print(json.dumps({"joinKey": os.environ["MINISWAR_JOIN_KEY"]}))' |
+  python3 -c 'import json,os; print(json.dumps({"joinKey": os.environ["MINISWAR_JOIN_KEY"], "redemptionKey": os.environ["MINISWAR_REDEMPTION_KEY"]}))' |
     miniswar_curl -X POST "$MINISWAR_URL/api/games/join" \
       -H 'Content-Type: application/json' --data-binary @-
 ) || {
   printf '%s\n' "$JOIN_RESPONSE"
-  unset JOIN_RESPONSE MINISWAR_JOIN_KEY
+  unset JOIN_RESPONSE
   false
 }
 
@@ -85,14 +91,16 @@ print(token)
 '); then
   export MINISWAR_TOKEN
 else
-  unset MINISWAR_TOKEN JOIN_RESPONSE MINISWAR_JOIN_KEY
+  unset MINISWAR_TOKEN JOIN_RESPONSE
   false
 fi
 ```
 
 Read `playerId`, `game.id`, `stateVersion`, and `decision` from `JOIN_RESPONSE`.
-Clear `JOIN_RESPONSE` and `MINISWAR_JOIN_KEY` after extracting what is needed. A used
-join key cannot be retried; retain the bearer token securely.
+Clear `JOIN_RESPONSE`, `MINISWAR_JOIN_KEY`, and `MINISWAR_REDEMPTION_KEY` after extracting
+what is needed. Until then, retry only with the same pair. After first redemption, the
+join key alone or a different redemption key cannot recover the seat; retain the bearer
+token securely.
 
 Resume from an existing bearer token:
 
@@ -143,8 +151,8 @@ pushback, preserve all option-provided target and choice fields.
 
 ## Preview before committing
 
-For moves where position, range, line of sight, casualties, or random outcomes matter,
-preview the completed option request first:
+Preview completed option requests only when they are deterministic, such as movement,
+position, range, line of sight, and legality checks:
 
 ```sh
 printf '%s' "$REQUEST_JSON" |
@@ -152,9 +160,11 @@ printf '%s' "$REQUEST_JSON" |
     -H 'Content-Type: application/json' --data-binary @-
 ```
 
-A preview returns `preview: true`, feedback, and simulated state without persisting
-state, snapshots, history, or random progress. It does not reserve the version. Before
-committing, ensure the authoritative state is still the version in the request.
+A deterministic preview returns `preview: true`, feedback, and simulated state without
+persisting state, snapshots, or history. Actions that would consume randomness cannot be
+previewed and return HTTP 400; choose from the advertised option and commit directly.
+Preview does not reserve the version. Before committing, ensure the authoritative state
+is still the version in the request.
 
 ## Optimistic concurrency
 
@@ -164,8 +174,9 @@ Every mutation and preview MUST contain the current `expectedStateVersion`.
 - GET the game again, inspect its new `decision`, and decide from scratch.
 - HTTP 401 means this token does not control the request's `playerId`; do not substitute
   another player ID.
-- HTTP 400 means the request is illegal or incomplete; use `errors` plus the current
-  advertised option and parameter constraints to correct it.
+- HTTP 400 means the request is illegal or incomplete, except that randomized preview
+  requests are deliberately rejected. Commit those actions directly; otherwise use
+  `errors` plus the advertised option and parameter constraints to correct the request.
 
 ## Waiting with SSE
 
@@ -199,9 +210,16 @@ Run `./scripts/miniswar-sse --help` for flags and examples.
 - `GET /api/games/{id}/actions` returns persisted action history.
 - `GET /api/games/{id}/steps/{step}` is historical and may set `readOnly: true`; never
   submit a mutation derived from a historical response.
-- `POST /api/games/{id}/rewind` is an unauthenticated testing/admin operation that
-  discards later state. Use it only when the user explicitly requests staging, rewind,
-  or evaluation reset.
+- `POST /api/games/{id}/rewind` is a destructive administrator operation. Use it only
+  when the user explicitly requests staging, rewind, or evaluation reset. Obtain the
+  startup-log `mwa_...` token through a secure channel, keep it only in
+  `MINISWAR_ADMIN_TOKEN`, and authenticate the request:
+  ```sh
+  printf '%s' "$REWIND_JSON" |
+    miniswar_curl -X POST "$MINISWAR_URL/api/games/$GAME_ID/rewind" \
+      --config <(miniswar_admin_auth_config) \
+      -H 'Content-Type: application/json' --data-binary @-
+  ```
 
 ## Invariants
 

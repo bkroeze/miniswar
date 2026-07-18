@@ -194,9 +194,10 @@ paths:
       summary: Join a remote-controlled game seat
       description: |
         Redeems a join key and returns the game, assigned `playerId`, a bearer `accessToken`,
-        current state version, and normalized decision. Retrying the same exchange returns
-        the same token, so a dropped response cannot strand the seat. Submit the key and
-        receive the token only over HTTPS.
+        current state version, and normalized decision. The client supplies a stable random
+        redemption key that binds retries to the first joining client. Retrying the same pair
+        returns the same token, so a dropped response cannot strand the seat. Submit secrets
+        and receive the token only over HTTPS.
       requestBody:
         required: true
         content:
@@ -873,9 +874,10 @@ components:
       type: object
       additionalProperties: false
       description: |
-        Practical create-game setup. Supply both army IDs, both unit arrays, or direct
-        `player1` and `player2` units. `battlemapId` selects a stored map; otherwise an
-        inline `battlemap` may be supplied and server defaults apply when permitted.
+        Practical create-game setup. Choose each player's source independently from a stored
+        army ID, a unit array, or a direct unit, so mixed sources are valid. `battlemapId`
+        selects a stored map; otherwise an inline `battlemap` may be supplied and server
+        defaults apply when permitted.
       properties:
         player1:
           $ref: '#/components/schemas/UnitSetup'
@@ -981,12 +983,17 @@ components:
     JoinGameRequest:
       type: object
       additionalProperties: false
-      required: [joinKey]
+      required: [joinKey, redemptionKey]
       properties:
         joinKey:
           type: string
           minLength: 1
           writeOnly: true
+        redemptionKey:
+          type: string
+          minLength: 1
+          writeOnly: true
+          description: Client-generated random secret retained only until a successful redemption; retries must reuse it.
     PlayerAccessCredential:
       type: object
       additionalProperties: false
@@ -1001,7 +1008,7 @@ components:
         joinKey:
           type: string
           readOnly: true
-          description: Remote-seat join key. Present only in the protected create-game response; repeat redemption returns the same access token.
+          description: Remote-seat join key. Present only in the protected create-game response; repeat redemption with the same client redemption key returns the same access token.
         accessToken:
           type: string
           readOnly: true
@@ -1061,7 +1068,7 @@ components:
         accessToken:
           type: string
           readOnly: true
-          description: Bearer credential returned by a successful join; repeat redemption of the same key returns the same value.
+          description: Bearer credential returned by a successful join; repeat redemption of the same join and redemption key pair returns the same value.
         playerAccess:
           type: array
           readOnly: true

@@ -18,11 +18,14 @@ function createMiniswarApp() {
     gameAccessRequired: false,
     joinGameOpen: false,
     joinCredential: "",
+    joinRedemptionKey: "",
+    joinRedemptionJoinKey: "",
     joinGameLoading: false,
     joinGameError: "",
     displayMode: "landing",
     gameReadOnly: false,
     gameEventGameId: "",
+    gameEventGeneration: 0,
     gameEventRefreshPending: false,
     gameEventTargetVersion: 0,
     adminToken: "",
@@ -86,6 +89,8 @@ function createMiniswarApp() {
       if (!this.joinGameOpen || this.joinGameLoading) return;
       this.joinGameOpen = false;
       this.joinCredential = "";
+      this.joinRedemptionKey = "";
+      this.joinRedemptionJoinKey = "";
       this.joinGameError = "";
       this.$nextTick(() => this.$refs.joinGameTrigger?.focus());
     },
@@ -103,13 +108,19 @@ function createMiniswarApp() {
       this.joinGameLoading = true;
       this.joinGameError = "";
       try {
+        if (isJoinKey && (this.joinRedemptionJoinKey !== credential || !this.joinRedemptionKey)) {
+          const bytes = new Uint8Array(32);
+          crypto.getRandomValues(bytes);
+          this.joinRedemptionKey = `redeem_${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+          this.joinRedemptionJoinKey = credential;
+        }
         const response = isAccessToken
           ? await this.api("/api/games/session", {
               headers: { Authorization: `Bearer ${credential}` },
             })
           : await this.api("/api/games/join", {
               method: "POST",
-              body: JSON.stringify({ joinKey: credential }),
+              body: JSON.stringify({ joinKey: credential, redemptionKey: this.joinRedemptionKey }),
             });
         if (!response.ok) {
           this.joinGameError =
@@ -129,6 +140,8 @@ function createMiniswarApp() {
         this.messages = [...(response.messages || []), ...(response.errors || [])];
         this.joinGameOpen = false;
         this.joinCredential = "";
+        this.joinRedemptionKey = "";
+        this.joinRedemptionJoinKey = "";
         this.joinGameError = "";
       } catch {
         this.joinGameError = "Unable to join game. Check your connection and try again.";
@@ -142,11 +155,58 @@ function createMiniswarApp() {
     },
 
     closeGameEvents() {
+      this.gameEventGeneration += 1;
       gameEventSource?.close();
       gameEventSource = null;
       this.gameEventGameId = "";
       this.gameEventRefreshPending = false;
       this.gameEventTargetVersion = 0;
+    },
+
+    async waitForGameEventRetry(delay, generation) {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      return generation === this.gameEventGeneration;
+    },
+
+    async refreshGameFromEvents(gameId, generation) {
+      if (this.gameEventRefreshPending) return;
+      this.gameEventRefreshPending = true;
+      let failures = 0;
+      try {
+        while (
+          generation === this.gameEventGeneration &&
+          this.game?.id === gameId &&
+          this.gameEventTargetVersion > Number(this.game.stateVersion || 0)
+        ) {
+          let response = null;
+          try {
+            response = await this.api(`/api/games/${encodeURIComponent(gameId)}`);
+          } catch {}
+          if (generation !== this.gameEventGeneration || this.game?.id !== gameId) return;
+          if (response?.ok && response.game?.id === gameId && Number(response.stateVersion || 0) > Number(this.game.stateVersion || 0)) {
+            failures = 0;
+            await this.setGameFromResponse(response);
+            if (generation !== this.gameEventGeneration || this.game?.id !== gameId) return;
+            this.messages = [...(response.messages || []), ...(response.errors || [])];
+            continue;
+          }
+          failures += 1;
+          if (failures >= 4 || !(await this.waitForGameEventRetry(100 * 2 ** (failures - 1), generation))) break;
+        }
+      } finally {
+        if (generation === this.gameEventGeneration) this.gameEventRefreshPending = false;
+      }
+      if (
+        generation !== this.gameEventGeneration ||
+        this.game?.id !== gameId ||
+        this.gameEventTargetVersion <= Number(this.game.stateVersion || 0)
+      ) return;
+      gameEventSource?.close();
+      gameEventSource = null;
+      this.gameEventGameId = "";
+      setTimeout(() => {
+        if (generation === this.gameEventGeneration && this.game?.id === gameId && !this.isReadOnlyGame()) this.startGameEvents();
+      }, 1000);
     },
 
     startGameEvents() {
@@ -157,30 +217,20 @@ function createMiniswarApp() {
       }
       if (gameEventSource && this.gameEventGameId === gameId) return;
       this.closeGameEvents();
+      const generation = this.gameEventGeneration;
       const source = new EventSource(`/api/games/${encodeURIComponent(gameId)}/events`);
       gameEventSource = source;
       this.gameEventGameId = gameId;
-      source.addEventListener("state", async (event) => {
+      source.addEventListener("state", (event) => {
         let notification;
         try {
           notification = JSON.parse(event.data);
         } catch {
           return;
         }
-        if (this.game?.id !== gameId || Number(notification.stateVersion || 0) <= Number(this.game.stateVersion || 0)) return;
+        if (generation !== this.gameEventGeneration || this.game?.id !== gameId || Number(notification.stateVersion || 0) <= Number(this.game.stateVersion || 0)) return;
         this.gameEventTargetVersion = Math.max(this.gameEventTargetVersion, Number(notification.stateVersion || 0));
-        if (this.gameEventRefreshPending) return;
-        this.gameEventRefreshPending = true;
-        try {
-          while (this.game?.id === gameId && this.gameEventTargetVersion > Number(this.game.stateVersion || 0)) {
-            const response = await this.api(`/api/games/${encodeURIComponent(gameId)}`);
-            if (!response.ok || Number(response.stateVersion || 0) <= Number(this.game.stateVersion || 0)) break;
-            await this.setGameFromResponse(response);
-            this.messages = [...(response.messages || []), ...(response.errors || [])];
-          }
-        } finally {
-          this.gameEventRefreshPending = false;
-        }
+        void this.refreshGameFromEvents(gameId, generation);
       });
     },
 
@@ -2130,6 +2180,7 @@ function createMiniswarApp() {
 }
 
 function createArmiesManager() {
+  let rosterMutationQueue = Promise.resolve();
   return {
     mode: "template",
     selectedId: "",
@@ -2153,8 +2204,17 @@ function createArmiesManager() {
     },
 
     async api(path, options = {}) {
-      const response = await fetch(path, { headers: { "Content-Type": "application/json" }, ...options });
-      return await response.json();
+      const request = async () => {
+        const response = await fetch(path, { headers: { "Content-Type": "application/json" }, ...options });
+        return await response.json();
+      };
+      if (String(options.method || "GET").toUpperCase() === "GET") return await request();
+      const pending = rosterMutationQueue.then(request, request);
+      rosterMutationQueue = pending.then(
+        () => undefined,
+        () => undefined,
+      );
+      return await pending;
     },
 
     apiFeedback(payload) {
@@ -2536,25 +2596,30 @@ function createArmiesManager() {
     },
 
     async assignOfficer(line, attachedToUnitId, confirmation) {
+      const originMode = this.mode;
+      const originId = this.selected?.id;
+      if (!originId) return;
       this.officerAssignmentPending = true;
       try {
         const path =
-          this.mode === "template"
-            ? `/api/army-templates/${this.selected.id}/units/${line.id}`
-            : `/api/armies/${this.selected.id}/units/${line.id}`;
+          originMode === "template"
+            ? `/api/army-templates/${originId}/units/${line.id}`
+            : `/api/armies/${originId}/units/${line.id}`;
         const response = await this.api(path, {
           method: "PATCH",
           body: JSON.stringify({
-            moniker: this.mode === "template" ? line.defaultMoniker : line.moniker,
+            moniker: originMode === "template" ? line.defaultMoniker : line.moniker,
             miniCount: 1,
             currentHealth: line.currentHealth,
             attachedToUnitId,
           }),
         });
-        if (response.ok) this.selected = this.mode === "template" ? response.template : response.army;
+        if (this.mode !== originMode || this.selected?.id !== originId) return;
+        if (response.ok) this.selected = originMode === "template" ? response.template : response.army;
         this.syncSelectedListSummary();
-        if (this.mode === "template" && this.selected) this.updateTemplateURL(this.selected.name);
+        if (originMode === "template" && this.selected) this.updateTemplateURL(this.selected.name);
         await Promise.all([this.loadTemplates(), this.loadArmies()]);
+        if (this.mode !== originMode || this.selected?.id !== originId) return;
         this.messages = [...(response.ok && confirmation ? [confirmation] : []), ...(response.messages || []), ...(response.errors || [])];
       } finally {
         this.officerAssignmentPending = false;

@@ -274,7 +274,8 @@ func TestBrowserJoinAndSeatControlUIWiring(t *testing.T) {
 		`credential.startsWith("mws_")`,
 		`"/api/games/join"`,
 		`"/api/games/session"`,
-		`body: JSON.stringify({ joinKey: credential })`,
+		`crypto.getRandomValues(bytes)`,
+		`body: JSON.stringify({ joinKey: credential, redemptionKey: this.joinRedemptionKey })`,
 		"Authorization: `Bearer ${credential}`",
 		`const token = isAccessToken ? credential : response.accessToken`,
 		`this.persistPlayerAccessToken(response.game.id, response.playerId, token)`,
@@ -400,7 +401,8 @@ func TestOfficerAssignmentUIBehavior(t *testing.T) {
 		t.Errorf("leaveUnit must serialize officer assignment and persist through the authoritative helper; source:\n%s", leave)
 	}
 	assign := appMethodSource(t, appJS, "async assignOfficer(line, attachedToUnitId, confirmation)")
-	if !strings.Contains(assign, "this.officerAssignmentPending = true") || !strings.Contains(assign, "miniCount: 1") || !strings.Contains(assign, "this.officerAssignmentPending = false") {
+	if !strings.Contains(assign, "this.officerAssignmentPending = true") || !strings.Contains(assign, "miniCount: 1") || !strings.Contains(assign, "this.officerAssignmentPending = false") ||
+		!strings.Contains(assign, "this.mode !== originMode || this.selected?.id !== originId") {
 		t.Errorf("assignOfficer must hold the assignment lock through the authoritative response; source:\n%s", assign)
 	}
 
@@ -433,11 +435,22 @@ func TestLiveGameSSELifecycle(t *testing.T) {
 		"new EventSource",
 		`source.addEventListener("state"`,
 		"notification.stateVersion",
-		"await this.setGameFromResponse(response)",
-		"this.gameEventRefreshPending",
+		"this.refreshGameFromEvents(gameId, generation)",
+		"generation !== this.gameEventGeneration",
 	} {
 		if !strings.Contains(start, requirement) {
 			t.Errorf("startGameEvents is missing %q; source:\n%s", requirement, start)
+		}
+	}
+	refresh := appMethodSource(t, appJS, "async refreshGameFromEvents(gameId, generation)")
+	for _, requirement := range []string{
+		"await this.setGameFromResponse(response)",
+		"await this.waitForGameEventRetry",
+		"generation !== this.gameEventGeneration || this.game?.id !== gameId",
+		"this.startGameEvents()",
+	} {
+		if !strings.Contains(refresh, requirement) {
+			t.Errorf("refreshGameFromEvents is missing %q; source:\n%s", requirement, refresh)
 		}
 	}
 	closeEvents := appMethodSource(t, appJS, "closeGameEvents()")

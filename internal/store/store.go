@@ -112,6 +112,7 @@ create table if not exists game_player_access (
   player_id integer not null check (player_id in (1, 2)),
   control text not null check (control in ('human', 'remote')),
   join_key_hash text,
+  redemption_key_hash text,
   access_token_hash text,
   joined_at text,
   created_at text not null,
@@ -206,6 +207,7 @@ create table if not exists army_units (
 	}{
 		{"catalog_units", "race", `alter table catalog_units add column race text not null default ''`},
 		{"games", "state_version", `alter table games add column state_version integer not null default 1`},
+		{"game_player_access", "redemption_key_hash", `alter table game_player_access add column redemption_key_hash text`},
 		{"army_template_units", "attached_to_unit_id", `alter table army_template_units add column attached_to_unit_id text`},
 		{"army_units", "attached_to_unit_id", `alter table army_units add column attached_to_unit_id text`},
 	} {

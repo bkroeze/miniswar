@@ -42,7 +42,9 @@ func TestRemoteGameJoinAndPlayerMutationAuthorization(t *testing.T) {
 		t.Fatalf("remote credential = %#v", remote)
 	}
 
-	joinResponse := rawRequest(srv, http.MethodPost, "/api/games/join", `{"joinKey":"`+remote.JoinKey+`"}`)
+	redemptionKey := "redeem_client_secret"
+	joinBody := `{"joinKey":"` + remote.JoinKey + `","redemptionKey":"` + redemptionKey + `"}`
+	joinResponse := rawRequest(srv, http.MethodPost, "/api/games/join", joinBody)
 	joined := decodePlayerAccessResponse(t, joinResponse, http.StatusOK)
 	if joinResponse.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("join response Cache-Control = %q", joinResponse.Header().Get("Cache-Control"))
@@ -75,10 +77,11 @@ func TestRemoteGameJoinAndPlayerMutationAuthorization(t *testing.T) {
 	if !historical.AccessRequired {
 		t.Fatalf("protected historical response = %#v", historical)
 	}
-	retried := decodePlayerAccessResponse(t, rawRequest(srv, http.MethodPost, "/api/games/join", `{"joinKey":"`+remote.JoinKey+`"}`), http.StatusOK)
+	retried := decodePlayerAccessResponse(t, rawRequest(srv, http.MethodPost, "/api/games/join", joinBody), http.StatusOK)
 	if retried.PlayerID != joined.PlayerID || retried.AccessToken != joined.AccessToken || retried.Game == nil || retried.Game.ID != joined.Game.ID {
 		t.Fatalf("idempotent join retry = %#v, want same seat and token as %#v", retried, joined)
 	}
+	assertJSONError(t, rawRequest(srv, http.MethodPost, "/api/games/join", `{"joinKey":"`+remote.JoinKey+`","redemptionKey":"redeem_other_client"}`), http.StatusUnauthorized, "join key is invalid")
 
 	for label, payload := range map[string]string{
 		"game state": string(mustJSON(t, joined.Game)),

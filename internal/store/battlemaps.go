@@ -43,7 +43,7 @@ func (s *Store) ListBattlemaps() ([]game.Battlemap, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []game.Battlemap
+	out := make([]game.Battlemap, 0)
 	for rows.Next() {
 		battlemap, err := scanBattlemap(rows)
 		if err != nil {

@@ -61,7 +61,7 @@ values (?, ?, ?, ?, ?, ?, ?, ?)`, g.ID, player.PlayerID, player.Control, nullabl
 	return tx.Commit()
 }
 
-func (s *Store) ConsumeGameJoin(joinKeyHash, accessTokenHash string) (GamePlayerAccess, error) {
+func (s *Store) ConsumeGameJoin(joinKeyHash, redemptionKeyHash, accessTokenHash string) (GamePlayerAccess, error) {
 	s.mutationMu.Lock()
 	defer s.mutationMu.Unlock()
 
@@ -69,9 +69,11 @@ func (s *Store) ConsumeGameJoin(joinKeyHash, accessTokenHash string) (GamePlayer
 	joinedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	err := s.db.QueryRow(`
 update game_player_access
-set access_token_hash = ?, joined_at = coalesce(joined_at, ?), updated_at = ?
-where join_key_hash = ? and (access_token_hash is null or access_token_hash = ?)
-returning game_id, player_id, control, joined_at`, accessTokenHash, joinedAt, joinedAt, joinKeyHash, accessTokenHash).Scan(
+set redemption_key_hash = coalesce(redemption_key_hash, ?), access_token_hash = coalesce(access_token_hash, ?), joined_at = coalesce(joined_at, ?), updated_at = ?
+where join_key_hash = ?
+  and (redemption_key_hash is null or redemption_key_hash = ?)
+  and (access_token_hash is null or access_token_hash = ?)
+returning game_id, player_id, control, joined_at`, redemptionKeyHash, accessTokenHash, joinedAt, joinedAt, joinKeyHash, redemptionKeyHash, accessTokenHash).Scan(
 		&access.GameID, &access.PlayerID, &access.Control, &access.JoinedAt,
 	)
 	if err != nil {

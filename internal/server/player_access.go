@@ -21,7 +21,8 @@ import (
 const credentialByteCount = 32
 
 type joinGameRequest struct {
-	JoinKey string `json:"joinKey"`
+	JoinKey       string `json:"joinKey"`
+	RedemptionKey string `json:"redemptionKey"`
 }
 
 func normalizePlayerControls(setup *game.Setup) error {
@@ -92,8 +93,8 @@ func hashCredential(credential string) string {
 	return hex.EncodeToString(hash[:])
 }
 
-func accessTokenForJoinKey(joinKey string) string {
-	hash := sha256.Sum256([]byte("miniswar-player-access:" + joinKey))
+func accessTokenForJoin(joinKey, redemptionKey string) string {
+	hash := sha256.Sum256([]byte("miniswar-player-access:" + joinKey + ":" + redemptionKey))
 	return "mws_" + base64.RawURLEncoding.EncodeToString(hash[:])
 }
 
@@ -104,12 +105,17 @@ func (s *Server) joinGame(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.JoinKey = strings.TrimSpace(req.JoinKey)
+	req.RedemptionKey = strings.TrimSpace(req.RedemptionKey)
 	if req.JoinKey == "" {
 		writeErrorMessage(w, http.StatusBadRequest, "joinKey is required")
 		return
 	}
-	accessToken := accessTokenForJoinKey(req.JoinKey)
-	access, err := s.store.ConsumeGameJoin(hashCredential(req.JoinKey), hashCredential(accessToken))
+	if req.RedemptionKey == "" {
+		writeErrorMessage(w, http.StatusBadRequest, "redemptionKey is required")
+		return
+	}
+	accessToken := accessTokenForJoin(req.JoinKey, req.RedemptionKey)
+	access, err := s.store.ConsumeGameJoin(hashCredential(req.JoinKey), hashCredential(req.RedemptionKey), hashCredential(accessToken))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			writeErrorMessage(w, http.StatusUnauthorized, "join key is invalid")

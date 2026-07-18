@@ -222,6 +222,9 @@ func (s *Store) CatalogFilters() (map[string][]string, error) {
 }
 
 func (s *Store) CreateArmyTemplate(name string, targetPoints int) (ArmyTemplate, error) {
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+
 	id := newID("tpl")
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	_, err := s.db.Exec(`insert into army_templates(id, name, target_points, created_at, updated_at) values (?, ?, ?, ?, ?)`, id, cleanName(name, "New Template"), max(0, targetPoints), now, now)
@@ -237,7 +240,7 @@ func (s *Store) ListArmyTemplates() ([]ArmyTemplate, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []ArmyTemplate
+	out := make([]ArmyTemplate, 0)
 	for rows.Next() {
 		var t ArmyTemplate
 		if err := rows.Scan(&t.ID, &t.Name, &t.TargetPoints, &t.CreatedAt, &t.UpdatedAt); err != nil {
@@ -392,6 +395,9 @@ func invalidArmyTemplateFile(format string, args ...any) error {
 }
 
 func (s *Store) UpdateArmyTemplate(id, name string, targetPoints int) (ArmyTemplate, error) {
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+
 	_, err := s.db.Exec(`update army_templates set name = ?, target_points = ?, updated_at = ? where id = ?`, cleanName(name, "New Template"), max(0, targetPoints), now(), id)
 	if err != nil {
 		return ArmyTemplate{}, err
@@ -555,6 +561,9 @@ func (s *Store) CreateArmyFromTemplate(templateID, name string) (Army, error) {
 }
 
 func (s *Store) CreateArmy(name string, targetPoints int) (Army, error) {
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+
 	id := newID("army")
 	_, err := s.db.Exec(`insert into armies(id, name, target_points, created_at, updated_at) values (?, ?, ?, ?, ?)`, id, cleanName(name, "New Army"), max(0, targetPoints), now(), now())
 	if err != nil {
@@ -569,7 +578,7 @@ func (s *Store) ListArmies() ([]Army, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Army
+	out := make([]Army, 0)
 	for rows.Next() {
 		var a Army
 		if err := rows.Scan(&a.ID, &a.TemplateID, &a.Name, &a.TargetPoints, &a.CreatedAt, &a.UpdatedAt); err != nil {
@@ -596,6 +605,9 @@ func (s *Store) GetArmy(id string) (Army, error) {
 }
 
 func (s *Store) UpdateArmy(id, name string, targetPoints int) (Army, error) {
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+
 	_, err := s.db.Exec(`update armies set name = ?, target_points = ?, updated_at = ? where id = ?`, cleanName(name, "New Army"), max(0, targetPoints), now(), id)
 	if err != nil {
 		return Army{}, err
@@ -799,7 +811,7 @@ func (s *Store) ArmyUnitSetups(armyID string, playerID int) ([]game.UnitSetup, e
 }
 
 func scanCatalogUnits(rows *sql.Rows, s *Store) ([]CatalogUnit, error) {
-	var out []CatalogUnit
+	out := make([]CatalogUnit, 0)
 	for rows.Next() {
 		var u CatalogUnit
 		var special, equipment string
@@ -896,7 +908,7 @@ func listStrings(db *sql.DB, query string, args ...any) ([]string, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []string
+	out := make([]string, 0)
 	for rows.Next() {
 		var value string
 		if err := rows.Scan(&value); err != nil {

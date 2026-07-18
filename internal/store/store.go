@@ -25,6 +25,7 @@ type Store struct {
 }
 
 var memoryStoreID uint64
+var ErrStateConflict = errors.New("game state version conflict")
 
 // Open returns a SQLite-backed store for path.
 // Ordinary filesystem paths create missing parent directories before opening.
@@ -69,21 +70,39 @@ func ensureSQLiteParentDir(path string) error {
 }
 
 func sqliteDSN(path string) string {
-	if strings.HasPrefix(path, "file:") {
-		sep := "?"
-		if strings.Contains(path, "?") {
-			sep = "&"
-		}
-		return path + sep + "_pragma=foreign_keys(1)"
-	}
 	if path == ":memory:" {
-		return fmt.Sprintf("file:miniswar-memory-%d?mode=memory&cache=shared&_pragma=foreign_keys(1)", atomic.AddUint64(&memoryStoreID, 1))
+		path = fmt.Sprintf("file:miniswar-memory-%d?mode=memory&cache=shared", atomic.AddUint64(&memoryStoreID, 1))
+	} else if !strings.HasPrefix(path, "file:") {
+		path = (&url.URL{Scheme: "file", Path: path}).String()
 	}
-	u := url.URL{Scheme: "file", Path: path}
+	u, err := url.Parse(path)
+	if err != nil {
+		return path
+	}
 	q := u.Query()
+	pragmas := q["_pragma"]
+	delete(q, "_pragma")
+	for _, pragma := range pragmas {
+		name := sqlitePragmaName(pragma)
+		if name != "foreign_keys" && name != "busy_timeout" {
+			q.Add("_pragma", pragma)
+		}
+	}
 	q.Add("_pragma", "foreign_keys(1)")
+	q.Add("_pragma", "busy_timeout(5000)")
 	u.RawQuery = q.Encode()
 	return u.String()
+}
+
+func sqlitePragmaName(pragma string) string {
+	name := strings.TrimSpace(pragma)
+	if separator := strings.IndexAny(name, "(="); separator >= 0 {
+		name = name[:separator]
+	}
+	if qualifier := strings.LastIndex(name, "."); qualifier >= 0 {
+		name = name[qualifier+1:]
+	}
+	return strings.ToLower(strings.TrimSpace(name))
 }
 
 func (s *Store) Close() error {
@@ -95,6 +114,7 @@ func (s *Store) migrate() error {
 create table if not exists games (
   id text primary key,
   state_json text not null,
+  state_version integer not null default 1,
   created_at text not null,
   updated_at text not null
 );
@@ -105,6 +125,20 @@ create table if not exists snapshots (
   created_at text not null,
   primary key (game_id, action_index)
 );
+create table if not exists game_player_access (
+  game_id text not null references games(id) on delete cascade,
+  player_id integer not null check (player_id in (1, 2)),
+  control text not null check (control in ('human', 'remote')),
+  join_key_hash text,
+  redemption_key_hash text,
+  access_token_hash text,
+  joined_at text,
+  created_at text not null,
+  updated_at text not null,
+  primary key (game_id, player_id)
+);
+create unique index if not exists game_player_access_join_key_hash on game_player_access(join_key_hash) where join_key_hash is not null;
+create unique index if not exists game_player_access_token_hash on game_player_access(access_token_hash) where access_token_hash is not null;
 create table if not exists battlemaps (
   id text primary key,
   name text not null,
@@ -190,6 +224,8 @@ create table if not exists army_units (
 		sql    string
 	}{
 		{"catalog_units", "race", `alter table catalog_units add column race text not null default ''`},
+		{"games", "state_version", `alter table games add column state_version integer not null default 1`},
+		{"game_player_access", "redemption_key_hash", `alter table game_player_access add column redemption_key_hash text`},
 		{"army_template_units", "attached_to_unit_id", `alter table army_template_units add column attached_to_unit_id text`},
 		{"army_units", "attached_to_unit_id", `alter table army_units add column attached_to_unit_id text`},
 	} {
@@ -230,22 +266,29 @@ func (s *Store) tableHasColumn(table, column string) (bool, error) {
 }
 
 func (s *Store) SaveGame(g *game.Game) error {
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+
+	if g.StateVersion <= 0 {
+		g.StateVersion = 1
+	}
 	b, err := json.Marshal(g)
 	if err != nil {
 		return err
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	_, err = s.db.Exec(`
-insert into games(id, state_json, created_at, updated_at)
-values (?, ?, ?, ?)
-on conflict(id) do update set state_json = excluded.state_json, updated_at = excluded.updated_at`,
-		g.ID, string(b), g.CreatedAt.Format(time.RFC3339Nano), now)
+insert into games(id, state_json, state_version, created_at, updated_at)
+values (?, ?, ?, ?, ?)
+on conflict(id) do update set state_json = excluded.state_json, state_version = excluded.state_version, updated_at = excluded.updated_at`,
+		g.ID, string(b), g.StateVersion, g.CreatedAt.Format(time.RFC3339Nano), now)
 	return err
 }
 
 func (s *Store) GetGame(id string) (*game.Game, error) {
 	var state string
-	err := s.db.QueryRow(`select state_json from games where id = ?`, id).Scan(&state)
+	var stateVersion int64
+	err := s.db.QueryRow(`select state_json, state_version from games where id = ?`, id).Scan(&state, &stateVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, sql.ErrNoRows
 	}
@@ -256,6 +299,7 @@ func (s *Store) GetGame(id string) (*game.Game, error) {
 	if err := json.Unmarshal([]byte(state), &g); err != nil {
 		return nil, err
 	}
+	g.StateVersion = stateVersion
 	game.NormalizeGame(&g)
 	snapshots, err := s.Snapshots(id)
 	if err != nil {
@@ -267,30 +311,33 @@ func (s *Store) GetGame(id string) (*game.Game, error) {
 
 func (s *Store) ListGames() ([]game.GameSummary, error) {
 	rows, err := s.db.Query(`
-select g.id, g.state_json, g.created_at, g.updated_at, count(s.action_index)
+select g.id, g.state_json, g.state_version, g.created_at, g.updated_at, count(s.action_index)
 from games g
 left join snapshots s on s.game_id = g.id
-group by g.id, g.state_json, g.created_at, g.updated_at
+group by g.id, g.state_json, g.state_version, g.created_at, g.updated_at
 order by g.updated_at desc`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	var out []game.GameSummary
+	out := make([]game.GameSummary, 0)
 	for rows.Next() {
 		var id, state, created, updated string
+		var stateVersion int64
 		var snapshots int
-		if err := rows.Scan(&id, &state, &created, &updated, &snapshots); err != nil {
+		if err := rows.Scan(&id, &state, &stateVersion, &created, &updated, &snapshots); err != nil {
 			return nil, err
 		}
 		var g game.Game
 		if err := json.Unmarshal([]byte(state), &g); err != nil {
 			return nil, err
 		}
+		g.StateVersion = stateVersion
 		game.NormalizeGame(&g)
 		out = append(out, game.GameSummary{
 			ID:            id,
+			StateVersion:  stateVersion,
 			CreatedAt:     created,
 			UpdatedAt:     updated,
 			Round:         g.Round,
@@ -305,6 +352,74 @@ order by g.updated_at desc`)
 	return out, rows.Err()
 }
 
+func (s *Store) SaveMutation(g *game.Game, actionIndex int, before string, expectedStateVersion int64) error {
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+
+	b, err := json.Marshal(g)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`
+insert or replace into snapshots(game_id, action_index, state_json, created_at)
+values (?, ?, ?, ?)`, g.ID, actionIndex, before, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		return err
+	}
+	result, err := tx.Exec(`
+update games set state_json = ?, state_version = ?, updated_at = ?
+where id = ? and state_version = ?`,
+		string(b), g.StateVersion, time.Now().UTC().Format(time.RFC3339Nano), g.ID, expectedStateVersion)
+	if err != nil {
+		return err
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if updated != 1 {
+		return ErrStateConflict
+	}
+	return tx.Commit()
+}
+
+func (s *Store) SaveRewind(g *game.Game, actionIndex int, expectedStateVersion int64) error {
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+
+	b, err := json.Marshal(g)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.Exec(`
+update games set state_json = ?, state_version = ?, updated_at = ?
+where id = ? and state_version = ?`,
+		string(b), g.StateVersion, time.Now().UTC().Format(time.RFC3339Nano), g.ID, expectedStateVersion)
+	if err != nil {
+		return err
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if updated != 1 {
+		return ErrStateConflict
+	}
+	if _, err := tx.Exec(`delete from snapshots where game_id = ? and action_index > ?`, g.ID, actionIndex); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func projectPath(path string) string {
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
@@ -314,6 +429,9 @@ func projectPath(path string) string {
 }
 
 func (s *Store) SaveSnapshot(gameID string, actionIndex int, state string) error {
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+
 	_, err := s.db.Exec(`
 insert or replace into snapshots(game_id, action_index, state_json, created_at)
 values (?, ?, ?, ?)`, gameID, actionIndex, state, time.Now().UTC().Format(time.RFC3339Nano))
@@ -321,6 +439,9 @@ values (?, ?, ?, ?)`, gameID, actionIndex, state, time.Now().UTC().Format(time.R
 }
 
 func (s *Store) DeleteSnapshotsAfter(gameID string, actionIndex int) error {
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+
 	_, err := s.db.Exec(`delete from snapshots where game_id = ? and action_index > ?`, gameID, actionIndex)
 	return err
 }

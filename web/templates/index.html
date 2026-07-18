@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Miniswar</title>
-  <link rel="stylesheet" href="/static/app.css?v=rules-ui-20260714">
-  <script defer src="/static/app.js?v=rules-ui-20260714"></script>
+  <link rel="stylesheet" href="/static/app.css?v={{.AssetVersion}}">
+  <script defer src="/static/app.js?v={{.AssetVersion}}"></script>
   <script defer src="/static/alpine.min.js"></script>
 </head>
 <body x-data="miniswar" x-init="initGame()">
@@ -27,6 +27,10 @@
       <h1 id="landing-title">Miniswar</h1>
       <p>Run tabletop fights on SVG battlemaps with rewindable state, structured feedback, and automation-ready actions.</p>
       <div class="landing-actions">
+        <button class="landing-action primary" type="button" @click="openJoinGame()" x-ref="joinGameTrigger" aria-haspopup="dialog">
+          <span class="landing-action-button">Join Game</span>
+          <span>Enter a player key or resume with this browser's access token.</span>
+        </button>
         <a class="landing-action" href="/armies">
           <span class="landing-action-button">Armies</span>
           <span>Build and maintain army rosters before they enter the arena.</span>
@@ -39,7 +43,7 @@
           <span class="landing-action-button">Load Game</span>
           <span>Resume a saved fight with its action history and snapshots intact.</span>
         </button>
-        <button class="landing-action primary" type="button" @click="showNewGameConfig()">
+        <button class="landing-action" type="button" @click="showNewGameConfig()">
           <span class="landing-action-button">New Game</span>
           <span>Start a new game from an existing battlemap and chosen armies.</span>
         </button>
@@ -114,18 +118,47 @@
                   <dd x-text="unitSpecialLabel(detailUnit())"></dd>
                 </div>
               </dl>
-              <ul class="mini-profiles" aria-label="Officer and character figures">
-                <template x-for="profile in unitMiniProfiles(detailUnit())" :key="profile.key">
-                  <li>
-                    <strong x-text="profile.name"></strong>
-                    <span x-text="profile.summary"></span>
-                  </li>
-                </template>
-              </ul>
+              <template x-if="assignedOfficerProfile(detailUnit())">
+                <section class="assigned-officer-statblock" :aria-labelledby="`assigned-officer-${assignedOfficerProfile(detailUnit()).key}`">
+                  <div class="assigned-officer-heading">
+                    <div>
+                      <p class="assigned-officer-kicker">Assigned Officer</p>
+                      <h3 :id="`assigned-officer-${assignedOfficerProfile(detailUnit()).key}`" x-text="assignedOfficerProfile(detailUnit()).name"></h3>
+                    </div>
+                    <strong x-text="assignedOfficerProfile(detailUnit()).type"></strong>
+                  </div>
+                  <dl class="stats-row compact" aria-label="Assigned officer statistics">
+                    <template x-for="stat in assignedOfficerProfile(detailUnit()).stats" :key="stat.label">
+                      <div>
+                        <dt x-text="stat.label"></dt>
+                        <dd x-text="stat.value"></dd>
+                      </div>
+                    </template>
+                  </dl>
+                  <dl class="unit-detail-list">
+                    <div>
+                      <dt>Health</dt>
+                      <dd x-text="assignedOfficerProfile(detailUnit()).health"></dd>
+                    </div>
+                    <div>
+                      <dt>Race / Nation</dt>
+                      <dd x-text="assignedOfficerProfile(detailUnit()).origin"></dd>
+                    </div>
+                    <div>
+                      <dt>Special</dt>
+                      <dd x-text="assignedOfficerProfile(detailUnit()).special"></dd>
+                    </div>
+                    <div>
+                      <dt>Equipment</dt>
+                      <dd x-text="assignedOfficerProfile(detailUnit()).equipment"></dd>
+                    </div>
+                  </dl>
+                </section>
+              </template>
             </article>
           </template>
         </section>
-        <section class="combat-choice pending-choice" x-show="pendingChoice()" x-cloak aria-live="assertive">
+        <section class="combat-choice pending-choice" x-show="pendingChoice() && canControlPlayer(pendingChoice()?.playerId ?? pendingChoice()?.player)" x-cloak aria-live="assertive">
           <h2 x-text="pendingChoice()?.prompt || 'Choice required'"></h2>
           <p x-text="pendingChoice() ? `${actionLabel(pendingChoice().kind)} · player ${pendingChoice().playerId} · ${pendingChoice().unitId}` : ''"></p>
           <div class="choice-grid">
@@ -137,7 +170,7 @@
             </template>
           </div>
         </section>
-        <section class="combat-choice" x-show="pendingCombatChoice()" x-cloak>
+        <section class="combat-choice" x-show="pendingCombatChoice() && canControlPlayer(pendingCombatChoice()?.winningPlayerId)" x-cloak>
           <h2>Combat Choice</h2>
           <p x-text="pendingCombatChoice() ? `${pendingCombatChoice().winningUnitId} won against ${pendingCombatChoice().losingUnitId}` : ''"></p>
           <div class="choice-grid">
@@ -146,7 +179,7 @@
             </template>
           </div>
         </section>
-        <section class="action-panel" x-show="game && !isSetupPhase()" x-cloak aria-live="polite">
+        <section class="action-panel" x-show="game && !isSetupPhase() && canControlCurrentTurn()" x-cloak aria-live="polite">
           <h2>Legal Actions</h2>
           <p class="action-hint" x-show="isReadOnlyGame()">This historical step is read-only.</p>
           <p class="action-hint" x-show="pendingChoice()">Resolve the required choice before issuing another command.</p>
@@ -210,8 +243,10 @@
             <template x-for="action in game?.actionHistory || []" :key="action.index">
               <li>
                 <button type="button" @click="rewind(action.index)" :disabled="isReadOnlyGame() || hasPendingChoice()">rewind</button>
-                <span x-text="`${action.index}: ${action.type} ${action.unitId || ''}`"></span>
-                <code x-show="action.result" x-text="actionHistoryDetail(action)"></code>
+                <div class="history-entry">
+                  <strong x-text="actionHistoryTitle(action)"></strong>
+                  <p class="history-summary" x-show="actionHistoryDetail(action)" x-text="actionHistoryDetail(action)"></p>
+                </div>
               </li>
             </template>
           </ol>
@@ -220,10 +255,10 @@
     </section>
 
     <section class="arena-panel">
-      <div class="gameplay-banner" x-show="game && (isReadOnlyGame() || !isSetupPhase())" x-text="gameplayBanner()" aria-live="polite"></div>
-      <div class="placement-hud" x-show="isSetupPhase()">
+      <div class="gameplay-banner" x-show="game && (isReadOnlyGame() || !isSetupPhase() || !canControlCurrentTurn())" x-text="gameplayBanner()" aria-live="polite"></div>
+      <div class="placement-hud" x-show="isSetupPhase() && canControlCurrentTurn()">
         <span x-text="selectedUnitLabel()"></span>
-        <button type="button" @click="confirmPlacement()" :disabled="isReadOnlyGame() || hasPendingChoice() || !placementPreview">Confirm</button>
+        <button type="button" x-show="canControlCurrentTurn()" @click="confirmPlacement()" :disabled="isReadOnlyGame() || hasPendingChoice() || !placementPreview">Confirm</button>
         <span class="placement-message" x-text="messages[0] || ''"></span>
       </div>
       <div class="arena-toolbar">
@@ -250,6 +285,27 @@
     </section>
   </main>
 
+  <div class="modal-backdrop" x-show="joinGameOpen" @click.self="closeJoinGame()" @keydown.escape.window="closeJoinGame()" x-cloak>
+    <section class="modal join-game-modal" role="dialog" aria-modal="true" aria-labelledby="join-game-title" aria-describedby="join-game-help">
+      <div class="modal-header">
+        <h2 id="join-game-title">Join Game</h2>
+        <button type="button" @click="closeJoinGame()" :disabled="joinGameLoading" aria-label="Close join game">Close</button>
+      </div>
+      <form @submit.prevent="submitJoinGame()" :aria-busy="joinGameLoading.toString()">
+        <label for="join-game-credential">Join key or access token
+          <input id="join-game-credential" name="game-credential" type="password" x-ref="joinGameCredential" x-model="joinCredential" :aria-describedby="joinGameError ? 'join-game-help join-game-error' : 'join-game-help'" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+        </label>
+        <p id="join-game-help" class="modal-status">Use the one-time <code>join_</code> key you received, or an <code>mws_</code> access token to resume your seat.</p>
+        <p id="join-game-error" class="join-game-error" x-show="joinGameError" x-text="joinGameError" role="alert"></p>
+        <p class="modal-status" x-show="joinGameLoading" role="status" aria-live="polite">Joining game...</p>
+        <div class="modal-actions">
+          <button type="button" @click="closeJoinGame()" :disabled="joinGameLoading">Cancel</button>
+          <button type="submit" :disabled="joinGameLoading || !joinCredential.trim()" x-text="joinGameLoading ? 'Joining...' : 'Join Game'"></button>
+        </div>
+      </form>
+    </section>
+  </div>
+
   <div class="modal-backdrop" x-show="newGameConfigOpen" @click.self="closeNewGameConfig()" x-cloak>
     <section class="modal setup-modal" role="dialog" aria-modal="true" aria-labelledby="new-game-title">
       <div class="modal-header">
@@ -274,6 +330,13 @@
               </template>
             </select>
           </label>
+          <label>Seat control
+            <select x-model="setup.player1Control" aria-describedby="player-1-control-help">
+              <option value="human">Human</option>
+              <option value="remote">Remote</option>
+            </select>
+          </label>
+          <p id="player-1-control-help" class="seat-control-help">Remote seats receive a one-time join key after creation.</p>
           <ol class="setup-units" x-show="!setup.player1ArmyId">
             <template x-for="(unit, index) in setup.player1.units" :key="`p1-${index}`">
               <li>
@@ -319,6 +382,13 @@
               </template>
             </select>
           </label>
+          <label>Seat control
+            <select x-model="setup.player2Control" aria-describedby="player-2-control-help">
+              <option value="human">Human</option>
+              <option value="remote">Remote</option>
+            </select>
+          </label>
+          <p id="player-2-control-help" class="seat-control-help">Remote seats receive a one-time join key after creation.</p>
           <ol class="setup-units" x-show="!setup.player2ArmyId">
             <template x-for="(unit, index) in setup.player2.units" :key="`p2-${index}`">
               <li>
@@ -357,6 +427,29 @@
       </div>
       <div class="modal-actions">
         <button type="button" @click="createGame()">Confirm</button>
+      </div>
+    </section>
+  </div>
+
+  <div class="modal-backdrop" x-show="remoteJoinKeysOpen" x-cloak>
+    <section class="modal remote-access-modal" role="dialog" aria-modal="true" aria-labelledby="remote-access-title" aria-describedby="remote-access-guidance" x-ref="remoteJoinKeysDialog" tabindex="-1">
+      <div class="modal-header">
+        <h2 id="remote-access-title">Remote player access</h2>
+      </div>
+      <p id="remote-access-guidance">Share each key only with its intended player. These keys are shown once and grant control of that seat.</p>
+      <ol class="remote-access-list">
+        <template x-for="access in remoteJoinKeys" :key="access.playerId">
+          <li>
+            <strong x-text="`Player ${access.playerId}`"></strong>
+            <code tabindex="0" x-text="access.joinKey" :aria-label="`Player ${access.playerId} remote join key`"></code>
+            <button type="button" @click="copyRemoteJoinKey(access)" :aria-label="`Copy Player ${access.playerId} remote join key`">Copy key</button>
+            <span class="copy-status" role="status" aria-live="polite" x-text="remoteJoinKeyCopyStatus[access.playerId] || ''"></span>
+          </li>
+        </template>
+      </ol>
+      <p class="remote-access-warning"><strong>Store these keys now.</strong> They will not appear again after this dialog is closed.</p>
+      <div class="modal-actions">
+        <button type="button" @click="dismissRemoteJoinKeys()">Done</button>
       </div>
     </section>
   </div>

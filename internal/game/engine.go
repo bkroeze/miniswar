@@ -185,6 +185,7 @@ func (e *Engine) NewGame(setup Setup) (*Game, error) {
 	gameSeed := e.rng.Int63()
 	g := &Game{
 		ID:                  fmt.Sprintf("%d-%06d", time.Now().UnixNano(), e.rng.Intn(1000000)),
+		StateVersion:        1,
 		Round:               1,
 		ActivePlayer:        first,
 		FirstPlayer:         first,
@@ -1988,28 +1989,349 @@ func LegalActionDetails(g *Game) []LegalAction {
 	for _, action := range actions {
 		detail := LegalAction{Type: action}
 		switch action {
+		case ActionPlace:
+			populatePlacementAction(g, &detail)
+		case ActionActivate:
+			populateActivationAction(g, &detail)
+		case ActionMove:
+			populateMoveAction(g, &detail)
+		case ActionPivot:
+			populatePivotAction(g, &detail)
+		case ActionAboutFace, ActionSkip:
+			detail.PlayerID, detail.UnitID = activeActionOwner(g)
+			detail.Options = []ActionOption{directActionOption(g, action, actionLabel(action), detail.PlayerID, detail.UnitID)}
 		case ActionShoot:
+			detail.PlayerID, detail.UnitID = activeActionOwner(g)
 			detail.Targets = legalShootTargets(g)
 			for _, target := range detail.Targets {
 				los := target.LOS
 				detail.ActionTargets = append(detail.ActionTargets, ActionTarget{UnitID: target.UnitID, Center: target.Center, RangeMM: target.RangeMM, RangeLimitMM: target.RangeLimitMM, LOS: &los})
 			}
+			detail.Options = legalShootOptions(g, action)
 		case ActionFireBreath:
+			detail.PlayerID, detail.UnitID = activeActionOwner(g)
 			detail.Targets = legalFireBreathTargets(g, 300)
 			for _, target := range detail.Targets {
 				los := target.LOS
 				detail.ActionTargets = append(detail.ActionTargets, ActionTarget{UnitID: target.UnitID, Center: target.Center, RangeMM: target.RangeMM, RangeLimitMM: target.RangeLimitMM, LOS: &los})
 			}
+			detail.Options = legalShootOptions(g, action)
 		case ActionPoisonousBreath:
+			detail.PlayerID, detail.UnitID = activeActionOwner(g)
 			detail.ActionTargets = legalSpecialActionTargets(g, 300)
+			detail.Options = legalShootOptions(g, action)
 		case ActionDiscorporate:
+			detail.PlayerID, detail.UnitID = activeActionOwner(g)
 			detail.RequiresPosition = true
 			detail.MaxDistanceMM = 300
 			detail.MinEnemyDistanceMM = 50
+			detail.Options = []ActionOption{positionActionOption(g, action, "Discorporate", detail.PlayerID, detail.UnitID)}
+			detail.Parameters = detail.Options[0].Parameters
+		case ActionResolveChoice:
+			populatePendingChoiceAction(g, &detail)
+		case ActionCombatPushback:
+			populateCombatChoiceAction(g, &detail)
 		}
 		details = append(details, detail)
 	}
 	return details
+}
+
+func AgentDecisionForGame(g *Game) AgentDecision {
+	if g == nil {
+		return AgentDecision{Kind: "unavailable", Prompt: "Game is unavailable."}
+	}
+	if g.Phase == "complete" {
+		return AgentDecision{Kind: "complete", Prompt: "Game is complete."}
+	}
+	details := LegalActionDetails(g)
+	options := make([]ActionOption, 0)
+	for _, detail := range details {
+		options = append(options, detail.Options...)
+	}
+	decision := AgentDecision{Method: "POST", Options: options}
+	switch {
+	case g.PendingChoice != nil:
+		decision.Kind = ActionResolveChoice
+		decision.PlayerID = g.PendingChoice.PlayerID
+		decision.UnitID = g.PendingChoice.UnitID
+		decision.Prompt = g.PendingChoice.Prompt
+		decision.Endpoint = fmt.Sprintf("/api/games/%s/actions", g.ID)
+	case g.PendingCombatChoice != nil:
+		decision.Kind = ActionCombatPushback
+		decision.PlayerID = g.PendingCombatChoice.WinningPlayerID
+		decision.UnitID = g.PendingCombatChoice.WinningUnitID
+		decision.Prompt = "Choose a combat resolution."
+		decision.Endpoint = fmt.Sprintf("/api/games/%s/actions", g.ID)
+	case g.Phase == "setup":
+		decision.Kind = ActionPlace
+		decision.PlayerID = g.ActivePlayer
+		if len(options) > 0 {
+			decision.UnitID = options[0].Request.UnitID
+		}
+		decision.Prompt = "Place the next unit."
+		decision.Endpoint = fmt.Sprintf("/api/games/%s/placements", g.ID)
+	case g.CurrentActivation == nil:
+		decision.Kind = ActionActivate
+		decision.PlayerID = g.ActivePlayer
+		decision.Prompt = "Choose a unit to activate."
+		decision.Endpoint = fmt.Sprintf("/api/games/%s/activate", g.ID)
+	default:
+		decision.Kind = "action"
+		decision.PlayerID = g.CurrentActivation.PlayerID
+		decision.UnitID = g.CurrentActivation.UnitID
+		decision.Prompt = "Choose an action."
+		decision.Endpoint = fmt.Sprintf("/api/games/%s/actions", g.ID)
+	}
+	return decision
+}
+
+func populatePlacementAction(g *Game, detail *LegalAction) {
+	if g == nil {
+		return
+	}
+	unitID, ok := placementUnitID(g)
+	if !ok {
+		return
+	}
+	detail.PlayerID = g.ActivePlayer
+	detail.UnitID = unitID
+	parameters := positionParameters(g, false)
+	detail.Parameters = parameters
+	detail.RequiresPosition = true
+	detail.Options = []ActionOption{{
+		ID:         unitID,
+		Label:      "Place " + unitLabel(g, unitID),
+		Request:    actionRequest(g, ActionPlace, g.ActivePlayer, unitID),
+		Parameters: parameters,
+	}}
+}
+
+func populateActivationAction(g *Game, detail *LegalAction) {
+	if g == nil {
+		return
+	}
+	detail.PlayerID = g.ActivePlayer
+	for _, unit := range g.Units {
+		if unit.PlayerID != g.ActivePlayer || unit.Broken || !unit.Placed || activeMiniCount(unit) == 0 || unitActivatedThisRound(g, unit.ID) {
+			continue
+		}
+		detail.Options = append(detail.Options, ActionOption{
+			ID:      unit.ID,
+			Label:   "Activate " + unit.Name,
+			Request: actionRequest(g, ActionActivate, unit.PlayerID, unit.ID),
+		})
+	}
+}
+
+func populateMoveAction(g *Game, detail *LegalAction) {
+	playerID, unitID := activeActionOwner(g)
+	detail.PlayerID, detail.UnitID = playerID, unitID
+	unit, ok := findUnit(g, unitID)
+	if !ok || g.CurrentActivation == nil {
+		return
+	}
+	for _, direction := range []string{"forward", "backward"} {
+		maximum := currentMoveLimit(*unit, *g.CurrentActivation, direction)
+		parameters := []ActionParameter{distanceParameter(maximum)}
+		request := actionRequest(g, ActionMove, playerID, unitID)
+		request.Direction = direction
+		detail.Options = append(detail.Options, ActionOption{
+			ID:         direction,
+			Label:      "Move " + direction,
+			Request:    request,
+			Parameters: parameters,
+		})
+	}
+}
+
+func populatePivotAction(g *Game, detail *LegalAction) {
+	playerID, unitID := activeActionOwner(g)
+	detail.PlayerID, detail.UnitID = playerID, unitID
+	unit, ok := findUnit(g, unitID)
+	if !ok {
+		return
+	}
+	for _, mini := range unit.Minis {
+		if mini.Removed {
+			continue
+		}
+		request := actionRequest(g, ActionPivot, playerID, unitID)
+		request.AnchorKey = mini.Key
+		detail.Options = append(detail.Options, ActionOption{
+			ID:         mini.Key,
+			Label:      "Pivot around " + mini.Key,
+			Request:    request,
+			Parameters: []ActionParameter{facingParameter(true)},
+		})
+	}
+}
+
+func populatePendingChoiceAction(g *Game, detail *LegalAction) {
+	if g == nil || g.PendingChoice == nil {
+		return
+	}
+	pending := g.PendingChoice
+	detail.PlayerID, detail.UnitID = pending.PlayerID, pending.UnitID
+	for _, choice := range pending.Options {
+		request := actionRequest(g, ActionResolveChoice, pending.PlayerID, pending.UnitID)
+		request.Choice = choice.ID
+		detail.Options = append(detail.Options, ActionOption{ID: choice.ID, Label: choice.Label, Request: request})
+	}
+}
+
+func populateCombatChoiceAction(g *Game, detail *LegalAction) {
+	if g == nil || g.PendingCombatChoice == nil {
+		return
+	}
+	pending := g.PendingCombatChoice
+	detail.PlayerID, detail.UnitID = pending.WinningPlayerID, pending.WinningUnitID
+	for _, choice := range pending.Choices {
+		request := actionRequest(g, ActionCombatPushback, pending.WinningPlayerID, pending.WinningUnitID)
+		request.CombatChoice = choice
+		option := ActionOption{ID: choice, Label: actionLabel(choice), Request: request}
+		if choice == CombatChoicePushback150 {
+			option.Parameters = []ActionParameter{distanceParameter(150)}
+		}
+		detail.Options = append(detail.Options, option)
+	}
+}
+
+func legalShootOptions(g *Game, action string) []ActionOption {
+	if g == nil || g.CurrentActivation == nil {
+		return nil
+	}
+	attacker, ok := findUnit(g, g.CurrentActivation.UnitID)
+	if !ok {
+		return nil
+	}
+	var options []ActionOption
+	for _, target := range g.Units {
+		if target.PlayerID == attacker.PlayerID || target.Broken || !target.Placed || activeMiniCount(target) == 0 {
+			continue
+		}
+		direct := false
+		indirect := false
+		switch action {
+		case ActionShoot:
+			_, directErr := legalShootTargetMode(g, *attacker, target, g.CurrentActivation, false, true)
+			_, indirectErr := legalShootTargetMode(g, *attacker, target, g.CurrentActivation, true, false)
+			direct, indirect = directErr == nil, indirectErr == nil
+		case ActionFireBreath:
+			_, _, directErr := legalSpecialRangedTarget(g, *attacker, g.CurrentActivation, target.ID, 300, false)
+			_, _, indirectErr := legalSpecialRangedTarget(g, *attacker, g.CurrentActivation, target.ID, 300, true)
+			direct, indirect = directErr == nil, indirectErr == nil
+		case ActionPoisonousBreath:
+			_, _, directErr := legalSpecialRangedTarget(g, *attacker, g.CurrentActivation, target.ID, 300, false)
+			direct = directErr == nil
+		}
+		if direct {
+			options = append(options, targetActionOption(g, action, attacker.PlayerID, attacker.ID, target.ID, false))
+		}
+		if indirect {
+			options = append(options, targetActionOption(g, action, attacker.PlayerID, attacker.ID, target.ID, true))
+		}
+	}
+	return options
+}
+
+func targetActionOption(g *Game, action string, playerID int, unitID, targetID string, indirect bool) ActionOption {
+	request := actionRequest(g, action, playerID, unitID)
+	request.TargetUnitID = targetID
+	request.UseIndirect = indirect
+	id := targetID
+	label := actionLabel(action) + " at " + unitLabel(g, targetID)
+	if indirect {
+		id += "-indirect"
+		label += " (indirect)"
+	}
+	return ActionOption{ID: id, Label: label, Request: request}
+}
+
+func directActionOption(g *Game, action, label string, playerID int, unitID string) ActionOption {
+	return ActionOption{ID: action, Label: label, Request: actionRequest(g, action, playerID, unitID)}
+}
+
+func positionActionOption(g *Game, action, label string, playerID int, unitID string) ActionOption {
+	parameters := positionParameters(g, true)
+	return ActionOption{
+		ID:         action,
+		Label:      label,
+		Request:    actionRequest(g, action, playerID, unitID),
+		Parameters: parameters,
+	}
+}
+
+func actionRequest(g *Game, action string, playerID int, unitID string) ActionRequest {
+	request := ActionRequest{PlayerID: playerID, UnitID: unitID, Type: action}
+	if g != nil {
+		request.ExpectedStateVersion = g.StateVersion
+	}
+	return request
+}
+
+func activeActionOwner(g *Game) (int, string) {
+	if g == nil || g.CurrentActivation == nil {
+		return 0, ""
+	}
+	return g.CurrentActivation.PlayerID, g.CurrentActivation.UnitID
+}
+
+func currentMoveLimit(unit Unit, activation Activation, direction string) float64 {
+	limit := float64(unit.MovementLimitMM)
+	if direction == "backward" {
+		limit /= 2
+	}
+	if activation.MovesTaken > 0 {
+		limit /= 2
+	}
+	return limit
+}
+
+func positionParameters(g *Game, facingRequired bool) []ActionParameter {
+	width, height := float64(ArenaWidthMM), float64(ArenaHeightMM)
+	if g != nil {
+		if g.Battlemap.WidthMM > 0 {
+			width = g.Battlemap.WidthMM
+		}
+		if g.Battlemap.HeightMM > 0 {
+			height = g.Battlemap.HeightMM
+		}
+	}
+	return []ActionParameter{
+		{Name: "x", Type: "number", Unit: "mm", Required: true, Minimum: new(0.0), Maximum: new(width)},
+		{Name: "y", Type: "number", Unit: "mm", Required: true, Minimum: new(0.0), Maximum: new(height)},
+		facingParameter(facingRequired),
+	}
+}
+
+func facingParameter(required bool) ActionParameter {
+	return ActionParameter{
+		Name: "facingDeg", Type: "integer", Unit: "degrees", Required: required,
+		Minimum: new(0.0), Maximum: new(359.0),
+	}
+}
+
+func distanceParameter(maximum float64) ActionParameter {
+	return ActionParameter{
+		Name: "distanceMm", Type: "number", Unit: "mm", Required: true,
+		Minimum: new(0.0), ExclusiveMinimum: true, Maximum: new(maximum),
+	}
+}
+
+func unitLabel(g *Game, unitID string) string {
+	if unit, ok := findUnit(g, unitID); ok && unit.Name != "" {
+		return unit.Name
+	}
+	return unitID
+}
+
+func actionLabel(action string) string {
+	label := strings.ReplaceAll(action, "_", " ")
+	if label == "" {
+		return ""
+	}
+	return strings.ToUpper(label[:1]) + label[1:]
 }
 
 func legalSpecialActionTargets(g *Game, rangeLimit float64) []ActionTarget {
@@ -2326,19 +2648,16 @@ func commanderForUnit(unit Unit) (Mini, int, bool) {
 }
 
 func activationTarget(unit Unit) int {
-	target := 0
-	foundCommander := false
 	for _, mini := range unit.Minis {
-		if mini.Removed || miniHealth(unit, mini) <= 0 || miniAbilityLevel(mini, "Command") <= 0 {
+		if !mini.IsOfficer || mini.Removed || miniHealth(unit, mini) <= 0 {
 			continue
 		}
-		if !foundCommander || mini.Stats.A > target {
-			target = mini.Stats.A
-			foundCommander = true
+		if mini.IsAttachment &&
+			(miniAbilityLevel(mini, "Command") > 0 || miniHasAbility(mini, "Champion")) &&
+			mini.Stats.A > 0 {
+			return mini.Stats.A
 		}
-	}
-	if foundCommander && target > 0 {
-		return target
+		break
 	}
 	return unit.ActivationNumber
 }
@@ -3376,12 +3695,20 @@ func applyHitToMini(unit *Unit, targetIndex int) CasualtyResult {
 		WasOfficer:   wasOfficer,
 	}
 	if mini.HealthRemaining <= 0 {
+		anchorIndex := formationAnchorMiniIndex(*unit)
+		fixedX, fixedY := 0.0, 0.0
+		if anchorIndex >= 0 {
+			fixedX, fixedY = miniWorldCenter(*unit, unit.Minis[anchorIndex], unit.FacingDeg)
+		}
 		mini.HealthRemaining = 0
 		mini.Removed = true
 		casualty.Removed = true
 		if wasOfficer {
 			casualty.OfficerDied = true
 			casualty.PromotedOfficerMiniKey = promoteTemporaryOfficer(unit, targetIndex)
+		}
+		if anchorIndex >= 0 {
+			compactUnitFormation(unit, fixedX, fixedY)
 		}
 	}
 	return casualty
@@ -3860,6 +4187,9 @@ func Restore(snapshot string) (*Game, error) {
 func NormalizeGame(g *Game) {
 	if g == nil {
 		return
+	}
+	if g.StateVersion <= 0 {
+		g.StateVersion = 1
 	}
 	NormalizeBattlemap(&g.Battlemap)
 	if g.Engagements == nil {
@@ -4363,6 +4693,66 @@ func setMiniPosition(unit *Unit, index, rank, file int) {
 	unit.Minis[index].File = file
 	unit.Minis[index].RelX = float64(file * unit.Base.WidthMM)
 	unit.Minis[index].RelY = float64(rank * unit.Base.DepthMM)
+}
+
+func formationAnchorMiniIndex(unit Unit) int {
+	firstActive := -1
+	for i, mini := range unit.Minis {
+		if mini.Removed || miniHealth(unit, mini) <= 0 {
+			continue
+		}
+		if firstActive < 0 {
+			firstActive = i
+		}
+		if mini.IsOfficer {
+			return i
+		}
+	}
+	return firstActive
+}
+
+func compactUnitFormation(unit *Unit, fixedX, fixedY float64) {
+	active := activeMiniCount(*unit)
+	if active == 0 || unit.Base.PerRank <= 0 {
+		return
+	}
+
+	officerIndex := -1
+	slot := 0
+	for i := range unit.Minis {
+		mini := &unit.Minis[i]
+		if mini.Removed || miniHealth(*unit, *mini) <= 0 {
+			continue
+		}
+		setMiniPosition(unit, i, slot/unit.Base.PerRank, slot%unit.Base.PerRank)
+		if mini.IsOfficer {
+			officerIndex = i
+		}
+		slot++
+	}
+
+	anchorIndex := officerIndex
+	if anchorIndex < 0 {
+		anchorIndex = formationAnchorMiniIndex(*unit)
+	}
+	if officerIndex >= 0 {
+		frontCount := min(active, unit.Base.PerRank)
+		officerFile := max(0, (frontCount-1)/2)
+		for i := range unit.Minis {
+			mini := &unit.Minis[i]
+			if mini.Removed || i == officerIndex {
+				continue
+			}
+			if mini.Rank == 0 && mini.File == officerFile {
+				swapMiniPositions(&unit.Minis[officerIndex], mini)
+				break
+			}
+		}
+	}
+
+	relX, relY := rotatePoint(miniCenterX(unit.Minis[anchorIndex]), miniCenterY(unit.Minis[anchorIndex]), unit.FacingDeg)
+	unit.X = fixedX - relX
+	unit.Y = fixedY - relY
 }
 
 func miniByKey(unit *Unit, key string) (Mini, bool) {

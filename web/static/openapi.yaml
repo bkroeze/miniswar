@@ -1,0 +1,1931 @@
+openapi: 3.1.0
+info:
+  title: Miniswar Game Automation API
+  version: 1.0.0
+  description: |
+    Browser-free API for creating, observing, and playing Miniswar games.
+
+    Current and historical game-state responses return an optimistic `stateVersion` and
+    a normalized `decision`. Requests that mutate or preview an existing game MUST send
+    that exact version as `expectedStateVersion`. The server rejects a missing value as a
+    malformed request and a value that is not the current version with HTTP 409. Clients
+    should then GET the game, inspect its new `decision`, and submit one of the advertised
+    options.
+servers:
+  - url: /
+tags:
+  - name: Games
+    description: Game lifecycle and state inspection.
+  - name: Army Templates
+    description: Portable army-template import and export.
+  - name: Catalog
+    description: Unit catalog discovery.
+  - name: Armies
+    description: Stored army roster discovery.
+  - name: Battlemaps
+    description: Stored battlemap discovery.
+  - name: Play
+    description: Version-checked gameplay operations.
+  - name: Events
+    description: Lightweight state-change notifications.
+  - name: Description
+    description: Machine-readable API description.
+paths:
+  /api/catalog/units:
+    get:
+      tags: [Catalog]
+      operationId: listCatalogUnits
+      summary: List catalog units
+      parameters:
+        - {name: nation, in: query, schema: {type: string}}
+        - {name: terrain, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: Matching unit catalog entries.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CatalogUnitsResponse'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/catalog/filters:
+    get:
+      tags: [Catalog]
+      operationId: listCatalogFilters
+      summary: List available catalog filters
+      responses:
+        '200':
+          description: Available nation and terrain filter values.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CatalogFiltersResponse'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/army-templates:
+    get:
+      tags: [Army Templates]
+      operationId: listArmyTemplates
+      summary: List stored army templates
+      responses:
+        '200':
+          description: Stored army templates.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ArmyTemplateListResponse'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/armies:
+    get:
+      tags: [Armies]
+      operationId: listArmies
+      summary: List stored army rosters
+      responses:
+        '200':
+          description: Stored army rosters that may be supplied during game creation.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ArmyListResponse'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/battlemaps:
+    get:
+      tags: [Battlemaps]
+      operationId: listBattlemaps
+      summary: List stored battlemaps
+      responses:
+        '200':
+          description: Stored battlemaps that may be supplied during game creation.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BattlemapListResponse'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/army-templates/import:
+    post:
+      tags: [Army Templates]
+      operationId: importArmyTemplate
+      summary: Import an army template JSON document
+      description: Validates and atomically creates a new template with new internal IDs. Unit references and officer attachments use portable `ref` values.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArmyTemplateFile'
+      responses:
+        '201':
+          description: Template imported.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArmyTemplateImportResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/army-templates/{id}/export:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Opaque army-template identifier.
+        schema:
+          type: string
+          minLength: 1
+    get:
+      tags: [Army Templates]
+      operationId: exportArmyTemplate
+      summary: Export an army template JSON document
+      description: Returns the portable document directly and supplies a `.json` filename in `Content-Disposition`.
+      responses:
+        '200':
+          description: Portable army-template JSON document.
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+              description: Attachment filename suitable for saving the document.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArmyTemplateFile'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/games:
+    post:
+      tags: [Games]
+      operationId: createGame
+      summary: Create a game
+      description: |
+        Creates and persists a new game from direct unit setup, stored armies, or unit arrays.
+        Set either player control to `remote` to enable protected seats. A protected game's
+        response returns each human seat's bearer token and each remote seat's join key
+        exactly once in `playerAccess`; exchange all credentials only over HTTPS.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Setup'
+      responses:
+        '201':
+          description: Game created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameStateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    get:
+      tags: [Games]
+      operationId: listGames
+      summary: List games
+      responses:
+        '200':
+          description: Game summaries, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameListResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/games/join:
+    post:
+      tags: [Games]
+      operationId: joinGame
+      summary: Join a remote-controlled game seat
+      description: |
+        Redeems a join key and returns the game, assigned `playerId`, a bearer `accessToken`,
+        current state version, and normalized decision. The client supplies a stable random
+        redemption key that binds retries to the first joining client. Retrying the same pair
+        returns the same token, so a dropped response cannot strand the seat. Submit secrets
+        and receive the token only over HTTPS.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JoinGameRequest'
+      responses:
+        '200':
+          description: Remote seat joined.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameStateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/games/session:
+    get:
+      tags: [Games]
+      operationId: resumeGameSession
+      summary: Resume the game seat for a bearer token
+      description: |
+        Resolves the supplied player bearer token to its protected game and seat, then returns
+        current game state and `playerId`. The bearer token is never echoed in the response.
+      security:
+        - PlayerBearer: []
+      responses:
+        '200':
+          description: Protected game seat resumed.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameStateResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/games/{id}:
+    parameters:
+      - $ref: '#/components/parameters/GameId'
+    get:
+      tags: [Games]
+      operationId: getGame
+      summary: Get current game state
+      description: Returns the authoritative state, version, complete legal action data, and normalized next decision.
+      responses:
+        '200':
+          description: Current game state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameStateResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/games/{id}/steps/{step}:
+    parameters:
+      - $ref: '#/components/parameters/GameId'
+      - $ref: '#/components/parameters/GameStep'
+    get:
+      tags: [Games]
+      operationId: getGameStep
+      summary: Get a historical game step
+      description: |
+        Returns the state at a non-negative action step. Historical responses set
+        `readOnly: true`; their options describe that historical state but MUST NOT be
+        submitted as mutations. Fetch the current game before making another change.
+      responses:
+        '200':
+          description: Historical state, or the current state when `step` is current.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameStateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/games/{id}/placements:
+    parameters:
+      - $ref: '#/components/parameters/GameId'
+    post:
+      tags: [Play]
+      operationId: placeUnit
+      summary: Place a unit
+      description: Places the next eligible unit during setup. The expected version must match exactly.
+      security:
+        - PlayerBearer: []
+        - {}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlacementRequest'
+      responses:
+        '200':
+          description: Placement applied and the next decision returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameStateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/StaleState'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/games/{id}/activate:
+    parameters:
+      - $ref: '#/components/parameters/GameId'
+    post:
+      tags: [Play]
+      operationId: activateUnit
+      summary: Attempt to activate a unit
+      description: Attempts the activation and returns its roll, action record, and next decision.
+      security:
+        - PlayerBearer: []
+        - {}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ActivateRequest'
+      responses:
+        '200':
+          description: Activation attempt resolved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameStateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/StaleState'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/games/{id}/actions:
+    parameters:
+      - $ref: '#/components/parameters/GameId'
+    post:
+      tags: [Play]
+      operationId: applyGameAction
+      summary: Apply a game action
+      description: Applies a legal action to the current activation or resolves a pending choice.
+      security:
+        - PlayerBearer: []
+        - {}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ActionRequest'
+      responses:
+        '200':
+          description: Action applied and the next decision returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameStateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/StaleState'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    get:
+      tags: [Games]
+      operationId: listGameActions
+      summary: List action history
+      description: Returns the persisted, zero-indexed action records for the game.
+      responses:
+        '200':
+          description: Action history.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActionHistoryResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/games/{id}/preview:
+    parameters:
+      - $ref: '#/components/parameters/GameId'
+    post:
+      tags: [Play]
+      operationId: previewGameAction
+      summary: Preview a placement, activation, or action
+      description: |
+        Simulates an `ActionRequest` against an isolated copy of the current state. The
+        `type` may be `place`, `activate`, or any normal action type. Actions that would
+        consume randomness are rejected without disclosing their rolls or outcomes. The response sets
+        `preview: true` and includes the simulated game, action, messages, and normalized
+        decision. Preview never persists state, snapshots, action history, or random-number
+        progress. Both the top-level response and simulated game retain the current,
+        unincremented `stateVersion`, so a returned option remains based on the version
+        supplied by the caller. A stale `expectedStateVersion` is rejected with 409.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ActionRequest'
+      responses:
+        '200':
+          description: Non-persisted simulated result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PreviewResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/StaleState'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/games/{id}/rewind:
+    parameters:
+      - $ref: '#/components/parameters/GameId'
+    post:
+      tags: [Play]
+      operationId: rewindGame
+      summary: Rewind to an action snapshot
+      description: Restores the snapshot at `actionIndex`, discards later snapshots, and publishes a new current state.
+      security:
+        - AdminBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RewindRequest'
+      responses:
+        '200':
+          description: Game rewound and current decision returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameStateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/StaleState'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/games/{id}/events:
+    parameters:
+      - $ref: '#/components/parameters/GameId'
+      - $ref: '#/components/parameters/LastEventId'
+    get:
+      tags: [Events]
+      operationId: streamGameEvents
+      summary: Stream game state wake-ups
+      description: |
+        Opens a Server-Sent Events stream. Each state notification is framed as:
+
+        `id: <stateVersion>\nevent: state\ndata: <compact JSON wake-up>\n\n`
+
+        The JSON `data` contains `ok`, `stateVersion`, a small `game` summary, `decision`,
+        and `messages`. It is a
+        wake-up, not a replacement for GET `/api/games/{id}`; clients that need full state
+        should refetch after receiving it. Reconnect with `Last-Event-ID` set to the last
+        processed state version. If that value is behind the current version, the server
+        immediately emits the current notification; it does not replay every intermediate
+        mutation. Duplicate versions may be ignored. SSE comment frames may be sent as
+        keep-alives and do not represent state changes.
+      responses:
+        '200':
+          description: Long-lived SSE stream of state-version notifications.
+          headers:
+            Cache-Control:
+              description: Streaming responses are not cacheable.
+              schema:
+                type: string
+                example: no-cache
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: UTF-8 Server-Sent Events frames whose `data` is a StateEventData JSON object.
+                examples:
+                  state:
+                    summary: State version wake-up
+                    value: |
+                      id: 12
+                      event: state
+                      data: {"ok":true,"stateVersion":12,"decision":{"kind":"action","playerId":1,"unitId":"unit-1","prompt":"Choose an action.","method":"POST","endpoint":"/api/games/game-1/actions","options":[]},"messages":[]}
+
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/openapi.yaml:
+    get:
+      tags: [Description]
+      operationId: getOpenAPIDocument
+      summary: Get this OpenAPI document
+      responses:
+        '200':
+          description: OpenAPI 3.1 YAML document.
+          content:
+            application/yaml:
+              schema:
+                type: string
+            text/yaml:
+              schema:
+                type: string
+        '500':
+          $ref: '#/components/responses/InternalError'
+components:
+  securitySchemes:
+    PlayerBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: Miniswar player access token
+      description: Required for the request body playerId when the game has remote access enabled.
+    AdminBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: Miniswar administrator token
+      description: Required for destructive administrative operations such as rewind.
+  parameters:
+    GameId:
+      name: id
+      in: path
+      required: true
+      description: Opaque game identifier.
+      schema:
+        type: string
+        minLength: 1
+    GameStep:
+      name: step
+      in: path
+      required: true
+      description: Non-negative action step. Step zero is the first post-setup snapshot exposed by this route.
+      schema:
+        type: integer
+        minimum: 0
+    LastEventId:
+      name: Last-Event-ID
+      in: header
+      required: false
+      description: Last processed SSE `id`, interpreted as a game state version.
+      schema:
+        type: integer
+        format: int64
+        minimum: 0
+  responses:
+    BadRequest:
+      description: Malformed JSON, missing required version, or illegal game operation.
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - $ref: '#/components/schemas/ErrorResponse'
+              - $ref: '#/components/schemas/CurrentStateErrorResponse'
+    Unauthorized:
+      description: The protected player seat requires a valid bearer access token, or the join key is invalid or already consumed.
+      headers:
+        WWW-Authenticate:
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: Game, step, or snapshot does not exist.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    StaleState:
+      description: |
+        `expectedStateVersion` does not equal the authoritative current `stateVersion`.
+        No state or random-number progress is changed. GET the game and decide again.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/StaleStateResponse'
+    InternalError:
+      description: Unexpected server or persistence failure.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+  schemas:
+    ArmyTemplateFile:
+      type: object
+      additionalProperties: false
+      required: [format, version, name, targetPoints, units]
+      properties:
+        format:
+          type: string
+          const: miniswar-army-template
+        version:
+          type: integer
+          const: 1
+        name:
+          type: string
+        targetPoints:
+          type: integer
+          minimum: 0
+        units:
+          type: array
+          items:
+            $ref: '#/components/schemas/ArmyTemplateFileUnit'
+    ArmyTemplateFileUnit:
+      type: object
+      additionalProperties: false
+      required: [ref, catalogUnitId, defaultMoniker, miniCount]
+      properties:
+        ref:
+          type: string
+          minLength: 1
+          description: Unique identifier within this file.
+        catalogUnitId:
+          type: string
+          minLength: 1
+        defaultMoniker:
+          type: string
+        miniCount:
+          type: integer
+          minimum: 1
+        attachedToRef:
+          type: [string, 'null']
+          description: Portable `ref` of the parent unit for an attached officer.
+    ArmyTemplateImportResponse:
+      type: object
+      additionalProperties: false
+      required: [ok, template, messages]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        template:
+          $ref: '#/components/schemas/ArmyTemplateResource'
+        messages:
+          type: array
+          items:
+            type: string
+    ArmyTemplateResource:
+      type: object
+      additionalProperties: true
+      required: [id, name, targetPoints]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        targetPoints:
+          type: integer
+          minimum: 0
+        totalPoints:
+          type: integer
+          minimum: 0
+        units:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+    CatalogUnitsResponse:
+      type: object
+      additionalProperties: false
+      required: [ok, units, messages]
+      properties:
+        ok: {type: boolean, const: true}
+        units: {type: array, items: {type: object, additionalProperties: true}}
+        messages: {type: array, items: {type: string}}
+    CatalogFiltersResponse:
+      type: object
+      additionalProperties: false
+      required: [ok, filters, messages]
+      properties:
+        ok: {type: boolean, const: true}
+        filters: {type: object, additionalProperties: true}
+        messages: {type: array, items: {type: string}}
+    ArmyTemplateListResponse:
+      type: object
+      additionalProperties: false
+      required: [ok, templates, messages]
+      properties:
+        ok: {type: boolean, const: true}
+        templates: {type: array, items: {$ref: '#/components/schemas/ArmyTemplateResource'}}
+        messages: {type: array, items: {type: string}}
+    ArmyListResponse:
+      type: object
+      additionalProperties: false
+      required: [ok, armies, messages]
+      properties:
+        ok: {type: boolean, const: true}
+        armies: {type: array, items: {type: object, additionalProperties: true}}
+        messages: {type: array, items: {type: string}}
+    BattlemapListResponse:
+      type: object
+      additionalProperties: false
+      required: [ok, battlemaps, messages]
+      properties:
+        ok: {type: boolean, const: true}
+        battlemaps: {type: array, items: {$ref: '#/components/schemas/Battlemap'}}
+        messages: {type: array, items: {type: string}}
+    ExpectedStateVersion:
+      type: integer
+      format: int64
+      minimum: 1
+      description: Must equal the current `stateVersion` exactly; it is never optional or inferred.
+    PlacementRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedStateVersion, playerId, unitId, x, y]
+      properties:
+        expectedStateVersion:
+          $ref: '#/components/schemas/ExpectedStateVersion'
+        type:
+          type: string
+          const: place
+          description: Optional discriminator included in normalized decision option requests.
+        playerId:
+          type: integer
+          minimum: 1
+        unitId:
+          type: string
+          minLength: 1
+        x:
+          type: number
+          description: Unit-center battlefield X coordinate in millimetres.
+        y:
+          type: number
+          description: Unit-center battlefield Y coordinate in millimetres.
+        facingDeg:
+          type: integer
+          description: Facing in degrees, normalized by the engine.
+    ActivateRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedStateVersion, playerId, unitId]
+      properties:
+        expectedStateVersion:
+          $ref: '#/components/schemas/ExpectedStateVersion'
+        type:
+          type: string
+          const: activate
+          description: Optional discriminator included in normalized decision option requests.
+        playerId:
+          type: integer
+          minimum: 1
+        unitId:
+          type: string
+          minLength: 1
+    ActionRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedStateVersion, playerId, unitId, type]
+      description: |
+        Unified request encoded in every `ActionOption.request`. Fill only the fields named
+        by that option's `parameters`, then submit the resulting object to the decision's
+        endpoint. Preview additionally accepts `type: place` and `type: activate` here.
+      properties:
+        expectedStateVersion:
+          $ref: '#/components/schemas/ExpectedStateVersion'
+        playerId:
+          type: integer
+          minimum: 1
+        unitId:
+          type: string
+          minLength: 1
+        type:
+          $ref: '#/components/schemas/ActionType'
+        direction:
+          type: string
+          description: Movement direction advertised by the selected option.
+        distanceMm:
+          type: number
+          minimum: 0
+        facingDeg:
+          type: integer
+        anchorKey:
+          type: string
+        combatChoice:
+          type: string
+          enum: [pushback_150, withdraw_25, decline]
+        choice:
+          type: string
+          description: ID of an advertised pending-choice option.
+        targetUnitId:
+          type: string
+        targetMiniKey:
+          type: string
+        x:
+          type: number
+          description: Placement or targeted-position X coordinate in millimetres.
+        y:
+          type: number
+          description: Placement or targeted-position Y coordinate in millimetres.
+        useIndirect:
+          type: boolean
+        shieldingLevel:
+          type: integer
+          minimum: 0
+        dieIndex:
+          type: integer
+          minimum: 0
+    RewindRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedStateVersion, actionIndex]
+      properties:
+        expectedStateVersion:
+          $ref: '#/components/schemas/ExpectedStateVersion'
+        actionIndex:
+          type: integer
+          minimum: -1
+          description: Snapshot action index to restore; `-1` is the initial pre-action snapshot.
+    ActionType:
+      type: string
+      enum:
+        - activate
+        - place
+        - move
+        - pivot
+        - about_face
+        - shoot
+        - skip
+        - combat_pushback
+        - resolve_choice
+        - discorporate
+        - fire_breath
+        - poisonous_breath
+    PlayerControl:
+      type: string
+      enum: [human, remote]
+      default: human
+      description: Human seats belong to the creator; remote seats receive a one-time join key that must be paired with the joining client's redemption key for retries.
+    Setup:
+      type: object
+      additionalProperties: false
+      description: |
+        Practical create-game setup. Choose each player's source independently from a stored
+        army ID, a unit array, or a direct unit, so mixed sources are valid. `battlemapId`
+        selects a stored map; otherwise an inline `battlemap` may be supplied and server
+        defaults apply when permitted.
+      properties:
+        player1:
+          $ref: '#/components/schemas/UnitSetup'
+        player2:
+          $ref: '#/components/schemas/UnitSetup'
+        player1Units:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/UnitSetup'
+        player2Units:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/UnitSetup'
+        player1ArmyId:
+          type: string
+          minLength: 1
+        player2ArmyId:
+          type: string
+          minLength: 1
+        player1Control:
+          $ref: '#/components/schemas/PlayerControl'
+        player2Control:
+          $ref: '#/components/schemas/PlayerControl'
+        battlemapId:
+          type: string
+          minLength: 1
+        battlemap:
+          $ref: '#/components/schemas/Battlemap'
+      allOf:
+        - anyOf:
+            - required: [player1]
+            - required: [player1Units]
+            - required: [player1ArmyId]
+        - anyOf:
+            - required: [player2]
+            - required: [player2Units]
+            - required: [player2ArmyId]
+    UnitSetup:
+      type: object
+      additionalProperties: false
+      required: [baseWidthMm, baseDepthMm, count]
+      properties:
+        baseWidthMm:
+          type: integer
+          exclusiveMinimum: 0
+        baseDepthMm:
+          type: integer
+          exclusiveMinimum: 0
+        count:
+          type: integer
+          minimum: 1
+        name:
+          type: string
+        catalogUnitId:
+          type: string
+        nation:
+          type: string
+        race:
+          type: string
+        armyId:
+          type: string
+        armyUnitId:
+          type: string
+        maxHealth:
+          type: integer
+          minimum: 0
+        currentHealth:
+          type: integer
+          minimum: 0
+        stats:
+          $ref: '#/components/schemas/UnitStats'
+        special:
+          type: array
+          items: {type: string}
+        equipment:
+          type: array
+          items: {type: string}
+        attachments:
+          type: array
+          items:
+            $ref: '#/components/schemas/MiniSetup'
+    MiniSetup:
+      type: object
+      additionalProperties: false
+      properties:
+        name: {type: string}
+        catalogUnitId: {type: string}
+        nation: {type: string}
+        race: {type: string}
+        armyUnitId: {type: string}
+        maxHealth: {type: integer, minimum: 0}
+        currentHealth: {type: integer, minimum: 0}
+        stats:
+          $ref: '#/components/schemas/UnitStats'
+        special:
+          type: array
+          items: {type: string}
+        equipment:
+          type: array
+          items: {type: string}
+    JoinGameRequest:
+      type: object
+      additionalProperties: false
+      required: [joinKey, redemptionKey]
+      properties:
+        joinKey:
+          type: string
+          minLength: 1
+          writeOnly: true
+        redemptionKey:
+          type: string
+          minLength: 71
+          maxLength: 71
+          pattern: '^redeem_[a-f0-9]{64}$'
+          writeOnly: true
+          description: Client-generated random secret retained only until a successful redemption; retries must reuse it.
+    PlayerAccessCredential:
+      type: object
+      additionalProperties: false
+      required: [playerId, control]
+      properties:
+        playerId:
+          type: integer
+          minimum: 1
+          maximum: 2
+        control:
+          $ref: '#/components/schemas/PlayerControl'
+        joinKey:
+          type: string
+          readOnly: true
+          description: Remote-seat join key. Present only in the protected create-game response; repeat redemption with the same client redemption key returns the same access token.
+        accessToken:
+          type: string
+          readOnly: true
+          description: Bearer credential for a human creator seat. Present only in the protected create-game response.
+    GameStateResponse:
+      type: object
+      additionalProperties: false
+      required: [ok, game, stateVersion, decision, messages]
+      properties:
+        ok:
+          type: boolean
+          description: True for successful responses and false when current state accompanies a mutation error.
+        game:
+          $ref: '#/components/schemas/Game'
+        action:
+          $ref: '#/components/schemas/ActionRecord'
+        roll:
+          type: array
+          items:
+            type: integer
+        stateVersion:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Authoritative version to copy into the next request.
+        decision:
+          $ref: '#/components/schemas/AgentDecision'
+        preview:
+          type: boolean
+        legalActions:
+          type: array
+          description: Convenience list of legal action type names; use `legalActionDetails` for automation.
+          items:
+            $ref: '#/components/schemas/ActionType'
+        legalActionDetails:
+          type: array
+          description: Complete legal actions, targets, directly submitable options, and parameter constraints.
+          items:
+            $ref: '#/components/schemas/LegalAction'
+        readOnly:
+          type: boolean
+          description: True for historical state that cannot be used as a mutation base.
+        accessRequired:
+          type: boolean
+          description: True when player mutations require a bearer token and clients must expose controls only for locally credentialed seats.
+        messages:
+          type: array
+          items: {type: string}
+        errors:
+          type: array
+          items: {type: string}
+        playerId:
+          type: integer
+          minimum: 1
+          maximum: 2
+          description: Assigned seat in a successful join or session-resume response.
+        accessToken:
+          type: string
+          readOnly: true
+          description: Bearer credential returned by a successful join; repeat redemption of the same join and redemption key pair returns the same value.
+        playerAccess:
+          type: array
+          readOnly: true
+          description: One-time creator credentials returned only when creating a remote-enabled game.
+          items:
+            $ref: '#/components/schemas/PlayerAccessCredential'
+    PreviewResponse:
+      allOf:
+        - $ref: '#/components/schemas/GameStateResponse'
+        - type: object
+          required: [preview]
+          properties:
+            preview:
+              type: boolean
+              const: true
+    GameListResponse:
+      type: object
+      additionalProperties: false
+      required: [ok, games, messages]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        games:
+          type: array
+          items:
+            $ref: '#/components/schemas/GameSummary'
+        messages:
+          type: array
+          items: {type: string}
+    ActionHistoryResponse:
+      type: object
+      additionalProperties: false
+      required: [ok, stateVersion, actions]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        stateVersion:
+          type: integer
+          format: int64
+          minimum: 0
+        actions:
+          type: array
+          items:
+            $ref: '#/components/schemas/ActionRecord'
+    ErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [ok, messages, errors]
+      properties:
+        ok:
+          type: boolean
+          const: false
+        messages:
+          type: array
+          items: {type: string}
+        errors:
+          type: array
+          minItems: 1
+          items: {type: string}
+        stateVersion:
+          type: integer
+          format: int64
+          minimum: 0
+    CurrentStateErrorResponse:
+      allOf:
+        - $ref: '#/components/schemas/GameStateResponse'
+        - type: object
+          required: [errors]
+          properties:
+            ok:
+              type: boolean
+              const: false
+            errors:
+              type: array
+              minItems: 1
+              items: {type: string}
+    StaleStateResponse:
+      allOf:
+        - $ref: '#/components/schemas/CurrentStateErrorResponse'
+      description: Current authoritative game state and decision returned after an optimistic-concurrency conflict.
+    StateEventData:
+      type: object
+      additionalProperties: false
+      required: [ok, stateVersion, game, decision, messages]
+      description: Compact wake-up state serialized as one JSON SSE `data` line; fetch the game endpoint for full authoritative state.
+      properties:
+        ok:
+          type: boolean
+          const: true
+        stateVersion:
+          type: integer
+          format: int64
+          minimum: 0
+        game:
+          $ref: '#/components/schemas/StateEventGame'
+        decision:
+          $ref: '#/components/schemas/AgentDecision'
+        messages:
+          type: array
+          items: {type: string}
+    StateEventGame:
+      type: object
+      additionalProperties: false
+      required: [id, round, phase, activePlayer]
+      properties:
+        id:
+          type: string
+          minLength: 1
+        round:
+          type: integer
+          minimum: 1
+        phase:
+          type: string
+        activePlayer:
+          type: integer
+          minimum: 1
+          maximum: 2
+    AgentDecision:
+      type: object
+      additionalProperties: false
+      required: [kind, prompt]
+      description: |
+        The normalized next decision. For an actionable decision, `method` is `POST`,
+        `endpoint` is one of the placement, activate, or actions endpoints, and every
+        option request already contains `expectedStateVersion`, `playerId`, `unitId`, and
+        `type`. Fill each declared parameter by its JSON field name and submit the request
+        unchanged to the endpoint. Terminal decisions omit method, endpoint, and options.
+      properties:
+        kind:
+          type: string
+          description: Stable decision category such as placement, activation, action, pending choice, or complete.
+        playerId:
+          type: integer
+          minimum: 1
+        unitId:
+          type: string
+        prompt:
+          type: string
+        method:
+          type: string
+          enum: [POST]
+        endpoint:
+          type: string
+          pattern: '^/api/games/[^/]+/(placements|activate|actions)$'
+        options:
+          type: array
+          items:
+            $ref: '#/components/schemas/ActionOption'
+    LegalAction:
+      type: object
+      additionalProperties: false
+      required: [type]
+      properties:
+        type:
+          $ref: '#/components/schemas/ActionType'
+        playerId:
+          type: integer
+          minimum: 1
+        unitId:
+          type: string
+        targets:
+          type: array
+          description: Eligible shooting targets with range and line-of-sight detail.
+          items:
+            $ref: '#/components/schemas/ShootTarget'
+        actionTargets:
+          type: array
+          description: Eligible unit, mini, or position targets for non-shooting actions.
+          items:
+            $ref: '#/components/schemas/ActionTarget'
+        options:
+          type: array
+          description: Concrete choices. Each request is submitable after filling its declared parameters.
+          items:
+            $ref: '#/components/schemas/ActionOption'
+        parameters:
+          type: array
+          description: Constraints shared by the legal action when options are not enumerated.
+          items:
+            $ref: '#/components/schemas/ActionParameter'
+        requiresPosition:
+          type: boolean
+        maxDistanceMm:
+          type: number
+          minimum: 0
+        minEnemyDistanceMm:
+          type: number
+          minimum: 0
+    ActionOption:
+      type: object
+      additionalProperties: false
+      required: [id, label, request]
+      description: A concrete legal request template. Set fields named by `parameters`, then submit it directly.
+      properties:
+        id:
+          type: string
+          minLength: 1
+        label:
+          type: string
+        request:
+          $ref: '#/components/schemas/ActionRequest'
+        parameters:
+          type: array
+          items:
+            $ref: '#/components/schemas/ActionParameter'
+    ActionParameter:
+      type: object
+      additionalProperties: false
+      required: [name, type, required]
+      description: Constraint for one JSON property in an option's `request`.
+      properties:
+        name:
+          type: string
+          description: Exact ActionRequest JSON field name to fill.
+        type:
+          type: string
+          enum: [string, integer, number, boolean]
+        unit:
+          type: string
+          enum: [mm, degrees]
+        required:
+          type: boolean
+        minimum:
+          type: number
+        exclusiveMinimum:
+          type: boolean
+          description: When true, the supplied value must be greater than `minimum`.
+        maximum:
+          type: number
+        enum:
+          type: array
+          minItems: 1
+          items: {type: string}
+    ActionTarget:
+      type: object
+      additionalProperties: false
+      properties:
+        unitId: {type: string}
+        miniKey: {type: string}
+        center:
+          $ref: '#/components/schemas/Position'
+        rangeMm: {type: number, minimum: 0}
+        rangeLimitMm: {type: number, minimum: 0}
+        los:
+          $ref: '#/components/schemas/LineOfSightResult'
+    ShootTarget:
+      type: object
+      additionalProperties: false
+      required: [unitId, weapon, rangeMm, rangeLimitMm, los, center]
+      properties:
+        unitId: {type: string}
+        weapon: {type: string}
+        rangeMm: {type: number, minimum: 0}
+        rangeLimitMm: {type: number, minimum: 0}
+        los:
+          $ref: '#/components/schemas/LineOfSightResult'
+        center:
+          $ref: '#/components/schemas/Position'
+        canUseIndirect: {type: boolean}
+        spotterUnitIds:
+          type: array
+          items: {type: string}
+        closestEligible: {type: boolean}
+    LineOfSightResult:
+      type: object
+      additionalProperties: false
+      required: [ok]
+      properties:
+        ok: {type: boolean}
+        targetFacing:
+          type: string
+          enum: [front, rear, right, left]
+        requiredFigures: {type: integer, minimum: 0}
+        visibleFigures: {type: integer, minimum: 0}
+        visibleMiniKeys:
+          type: array
+          items: {type: string}
+        indirect: {type: boolean}
+        blockedBy: {type: string}
+    Game:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - stateVersion
+        - round
+        - activePlayer
+        - firstPlayer
+        - phase
+        - placementIndex
+        - units
+        - actionHistory
+        - createdAt
+        - randomSeed
+        - randomRollIndex
+        - openingInitiativeD2
+        - battlemap
+      properties:
+        id: {type: string}
+        stateVersion:
+          type: integer
+          format: int64
+          minimum: 0
+        round: {type: integer, minimum: 0}
+        activePlayer: {type: integer, minimum: 0}
+        firstPlayer: {type: integer, minimum: 0}
+        phase: {type: string}
+        winnerPlayerId: {type: integer, minimum: 1}
+        placementIndex: {type: integer, minimum: 0}
+        currentActivation:
+          $ref: '#/components/schemas/Activation'
+        units:
+          type: array
+          items:
+            $ref: '#/components/schemas/Unit'
+        actionHistory:
+          type: array
+          items:
+            $ref: '#/components/schemas/ActionRecord'
+        snapshots:
+          type: array
+          items:
+            $ref: '#/components/schemas/SnapshotRecord'
+        createdAt:
+          type: string
+          format: date-time
+        randomSeed: {type: integer, format: int64}
+        randomRollIndex: {type: integer, minimum: 0}
+        openingInitiativeD2: {type: integer, minimum: 1, maximum: 2}
+        battlemap:
+          $ref: '#/components/schemas/Battlemap'
+        engagements:
+          type: array
+          items:
+            $ref: '#/components/schemas/CombatEngagement'
+        pendingCombatChoice:
+          $ref: '#/components/schemas/PendingCombatChoice'
+        pendingChoice:
+          $ref: '#/components/schemas/PendingChoice'
+        commandChain:
+          $ref: '#/components/schemas/CommandChain'
+        stagedResolution:
+          $ref: '#/components/schemas/StagedResolution'
+    GameSummary:
+      type: object
+      additionalProperties: false
+      required: [id, stateVersion, createdAt, updatedAt, round, phase, activePlayer, battlemapId, battlemap, actionCount, snapshotCount]
+      properties:
+        id: {type: string}
+        stateVersion: {type: integer, format: int64, minimum: 0}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        round: {type: integer, minimum: 0}
+        phase: {type: string}
+        activePlayer: {type: integer, minimum: 0}
+        battlemapId: {type: string}
+        battlemap: {type: string}
+        actionCount: {type: integer, minimum: 0}
+        snapshotCount: {type: integer, minimum: 0}
+    Battlemap:
+      type: object
+      additionalProperties: false
+      required: [id, name, widthMm, heightMm, terrains]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        widthMm: {type: number, exclusiveMinimum: 0}
+        heightMm: {type: number, exclusiveMinimum: 0}
+        terrains:
+          type: array
+          items:
+            $ref: '#/components/schemas/TerrainZone'
+        isBuiltin: {type: boolean}
+    TerrainZone:
+      type: object
+      additionalProperties: false
+      required: [id, type, label, shape, x, y, width, height]
+      properties:
+        id: {type: string}
+        type:
+          type: string
+          enum: [rough, water, impassable, path, passable_obstacle]
+        label: {type: string}
+        shape: {type: string}
+        x: {type: number}
+        y: {type: number}
+        width: {type: number, minimum: 0}
+        height: {type: number, minimum: 0}
+    Unit:
+      type: object
+      additionalProperties: false
+      required: [id, playerId, name, base, activationNumber, movementLimitMm, x, y, facingDeg, placed, minis]
+      properties:
+        id: {type: string}
+        playerId: {type: integer, minimum: 1}
+        name: {type: string}
+        catalogUnitId: {type: string}
+        nation: {type: string}
+        race: {type: string}
+        armyId: {type: string}
+        armyUnitId: {type: string}
+        maxHealth: {type: integer, minimum: 0}
+        currentHealth: {type: integer, minimum: 0}
+        stats:
+          $ref: '#/components/schemas/UnitStats'
+        special:
+          type: array
+          items: {type: string}
+        equipment:
+          type: array
+          items: {type: string}
+        base:
+          $ref: '#/components/schemas/BaseSize'
+        activationNumber: {type: integer}
+        movementLimitMm: {type: integer, minimum: 0}
+        x: {type: number}
+        y: {type: number}
+        facingDeg: {type: integer}
+        placed: {type: boolean}
+        disordered: {type: boolean}
+        lastActivatedRound: {type: integer, minimum: 0}
+        broken: {type: boolean}
+        officerDeaths: {type: integer, minimum: 0}
+        tags:
+          type: array
+          items:
+            $ref: '#/components/schemas/StatusTag'
+        minis:
+          type: array
+          items:
+            $ref: '#/components/schemas/Mini'
+    BaseSize:
+      type: object
+      additionalProperties: false
+      required: [widthMm, depthMm, maxMinis, perRank]
+      properties:
+        widthMm: {type: integer, exclusiveMinimum: 0}
+        depthMm: {type: integer, exclusiveMinimum: 0}
+        maxMinis: {type: integer, minimum: 0}
+        perRank: {type: integer, minimum: 0}
+    UnitStats:
+      type: object
+      additionalProperties: false
+      required: [a, m, f, s, d, cd, h, pts]
+      properties:
+        a: {type: integer}
+        m: {type: integer}
+        f: {type: integer}
+        s: {type: integer}
+        d: {type: integer}
+        cd: {type: integer}
+        h: {type: integer}
+        pts: {type: integer}
+    Mini:
+      type: object
+      additionalProperties: false
+      required: [key, unitId, index, rank, file, relX, relY, widthMm, depthMm, isOfficer]
+      properties:
+        key: {type: string}
+        unitId: {type: string}
+        index: {type: integer, minimum: 0}
+        rank: {type: integer, minimum: 0}
+        file: {type: integer, minimum: 0}
+        relX: {type: number}
+        relY: {type: number}
+        widthMm: {type: integer, exclusiveMinimum: 0}
+        depthMm: {type: integer, exclusiveMinimum: 0}
+        isOfficer: {type: boolean}
+        isTemporaryOfficer: {type: boolean}
+        isAttachment: {type: boolean}
+        name: {type: string}
+        catalogUnitId: {type: string}
+        nation: {type: string}
+        race: {type: string}
+        armyUnitId: {type: string}
+        maxHealth: {type: integer, minimum: 0}
+        stats:
+          $ref: '#/components/schemas/UnitStats'
+        special:
+          type: array
+          items: {type: string}
+        equipment:
+          type: array
+          items: {type: string}
+        tags:
+          type: array
+          items:
+            $ref: '#/components/schemas/StatusTag'
+        healthRemaining: {type: integer, minimum: 0}
+        removed: {type: boolean}
+    StatusTag:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: {type: string}
+        expiresRound: {type: integer, minimum: 0}
+        sourceUnitId: {type: string}
+        value: {type: integer}
+    Activation:
+      type: object
+      additionalProperties: false
+      required: [unitId, playerId, success, actionsRemaining, movesTaken, shotsTaken, roll]
+      properties:
+        unitId: {type: string}
+        playerId: {type: integer, minimum: 1}
+        success: {type: boolean}
+        limitedToSimpleAction: {type: boolean}
+        actionsRemaining: {type: integer, minimum: 0}
+        movesTaken: {type: integer, minimum: 0}
+        shotsTaken: {type: integer, minimum: 0}
+        roll:
+          type: array
+          items: {type: integer}
+        targetNumber: {type: integer}
+        usedSpecialAbilities:
+          type: array
+          items: {type: string}
+        isCommandFollowUp: {type: boolean}
+    Position:
+      type: object
+      additionalProperties: false
+      required: [x, y]
+      properties:
+        x: {type: number}
+        y: {type: number}
+    PendingChoice:
+      type: object
+      additionalProperties: false
+      required: [kind, playerId, prompt, options]
+      properties:
+        kind: {type: string}
+        playerId: {type: integer, minimum: 1}
+        unitId: {type: string}
+        prompt: {type: string}
+        options:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChoiceOption'
+    ChoiceOption:
+      type: object
+      additionalProperties: false
+      required: [id, label]
+      properties:
+        id: {type: string}
+        label: {type: string}
+        targetUnitId: {type: string}
+        targetMiniKey: {type: string}
+        dieIndex: {type: integer, minimum: 0}
+        value: {type: integer}
+    PendingCombatChoice:
+      type: object
+      additionalProperties: false
+      required: [engagementId, winningPlayerId, winningUnitId, winningIsAttacker, losingUnitId, choices, axisDx, axisDy, sourceActionIndex]
+      properties:
+        engagementId: {type: string}
+        winningPlayerId: {type: integer, minimum: 1}
+        winningUnitId: {type: string}
+        winningIsAttacker: {type: boolean}
+        losingUnitId: {type: string}
+        choices:
+          type: array
+          items:
+            type: string
+            enum: [pushback_150, withdraw_25, decline]
+        axisDx: {type: number}
+        axisDy: {type: number}
+        sourceActionIndex: {type: integer, minimum: 0}
+    CombatEngagement:
+      type: object
+      additionalProperties: false
+      required: [id, attackerUnitId, defenderUnitId, defenderFace, axisDx, axisDy, round, createdActionIndex, active]
+      properties:
+        id: {type: string}
+        attackerUnitId: {type: string}
+        defenderUnitId: {type: string}
+        defenderFace:
+          type: string
+          enum: [front, rear, right, left]
+        defenderFortified: {type: boolean}
+        axisDx: {type: number}
+        axisDy: {type: number}
+        round: {type: integer, minimum: 0}
+        createdActionIndex: {type: integer, minimum: 0}
+        active: {type: boolean}
+    CommandChain:
+      type: object
+      additionalProperties: false
+      required: [rootUnitId, remaining, activatedUnitIds]
+      properties:
+        rootUnitId: {type: string}
+        commanderMiniKey: {type: string}
+        remaining: {type: integer, minimum: 0}
+        activatedUnitIds:
+          type: array
+          items: {type: string}
+        suspendedActivations:
+          type: array
+          items:
+            $ref: '#/components/schemas/Activation'
+    StagedResolution:
+      type: object
+      additionalProperties: false
+      required: [kind, stage, request, actionIndex]
+      description: Rolled but not yet applied resolution awaiting an explicit choice.
+      properties:
+        kind: {type: string}
+        stage: {type: string}
+        request:
+          $ref: '#/components/schemas/ActionRequest'
+        actionIndex: {type: integer, minimum: 0}
+        activeUnitId: {type: string}
+        engagement:
+          $ref: '#/components/schemas/CombatEngagement'
+        shoot:
+          $ref: '#/components/schemas/ShootResult'
+        combat:
+          $ref: '#/components/schemas/CombatRoundResult'
+        shieldingLevel: {type: integer, minimum: 0}
+        wildChargeUnitId: {type: string}
+    ActionRecord:
+      type: object
+      additionalProperties: false
+      required: [index, round, type, playerId, messages, createdAt]
+      properties:
+        index: {type: integer, minimum: 0}
+        round: {type: integer, minimum: 0}
+        type:
+          $ref: '#/components/schemas/ActionType'
+        playerId: {type: integer, minimum: 1}
+        unitId: {type: string}
+        request:
+          oneOf:
+            - $ref: '#/components/schemas/PlacementRequest'
+            - $ref: '#/components/schemas/ActivateRequest'
+            - $ref: '#/components/schemas/ActionRequest'
+        result:
+          $ref: '#/components/schemas/ActionResult'
+        messages:
+          type: array
+          items: {type: string}
+        createdAt:
+          type: string
+          format: date-time
+    ActionResult:
+      type: object
+      description: Typed result members vary by action; absent members were not part of that resolution.
+      properties:
+        unit:
+          $ref: '#/components/schemas/Unit'
+        movement:
+          $ref: '#/components/schemas/MoveResult'
+        combatRound:
+          $ref: '#/components/schemas/CombatRoundResult'
+        combatRounds:
+          type: array
+          items:
+            $ref: '#/components/schemas/CombatRoundResult'
+        shooting:
+          $ref: '#/components/schemas/ShootResult'
+        fireBreath:
+          $ref: '#/components/schemas/ShootResult'
+        poisonousBreath:
+          $ref: '#/components/schemas/ShootResult'
+        pendingChoice:
+          $ref: '#/components/schemas/PendingChoice'
+        discorporate:
+          $ref: '#/components/schemas/MoveResult'
+      additionalProperties: true
+    SnapshotRecord:
+      type: object
+      additionalProperties: false
+      required: [index, createdAt]
+      properties:
+        index: {type: integer, minimum: -1}
+        createdAt: {type: string, format: date-time}
+    MoveResult:
+      type: object
+      additionalProperties: false
+      required: [status, distanceMm]
+      properties:
+        status: {type: string}
+        distanceMm: {type: number, minimum: 0}
+        defenderUnitId: {type: string}
+        defenderFace:
+          type: string
+          enum: [front, rear, right, left]
+        engagementId: {type: string}
+        combat:
+          $ref: '#/components/schemas/CombatRoundResult'
+    ShootResult:
+      type: object
+      additionalProperties: false
+      required: [targetUnitId, weapon, rangeMm, rangeLimitMm, los, diceCount, targetNumber, modifiers, rolls, dice, hits]
+      properties:
+        targetUnitId: {type: string}
+        weapon: {type: string}
+        rangeMm: {type: number, minimum: 0}
+        rangeLimitMm: {type: number, minimum: 0}
+        los:
+          $ref: '#/components/schemas/LineOfSightResult'
+        usedIndirect: {type: boolean}
+        shieldingLevel: {type: integer, minimum: 0}
+        diceCount: {type: integer, minimum: 0}
+        targetNumber: {type: integer}
+        modifiers:
+          type: array
+          items:
+            $ref: '#/components/schemas/CombatModifier'
+        rolls:
+          type: array
+          items: {type: integer}
+        dice:
+          type: array
+          items:
+            $ref: '#/components/schemas/AnnotatedDie'
+        championDieIndex: {type: integer, minimum: 0}
+        hits: {type: integer, minimum: 0}
+        casualties:
+          type: array
+          items:
+            $ref: '#/components/schemas/CasualtyResult'
+        moraleTests:
+          type: array
+          items:
+            $ref: '#/components/schemas/MoraleTestResult'
+        brokenUnits:
+          type: array
+          items: {type: string}
+        targetRemoved: {type: boolean}
+        tagsApplied:
+          type: array
+          items:
+            $ref: '#/components/schemas/StatusTag'
+    CombatRoundResult:
+      type: object
+      additionalProperties: false
+      required: [engagementId, attacker, defender]
+      properties:
+        engagementId: {type: string}
+        attacker:
+          $ref: '#/components/schemas/CombatSideResult'
+        defender:
+          $ref: '#/components/schemas/CombatSideResult'
+        casualties:
+          type: array
+          items:
+            $ref: '#/components/schemas/CasualtyResult'
+        moraleTests:
+          type: array
+          items:
+            $ref: '#/components/schemas/MoraleTestResult'
+        brokenUnits:
+          type: array
+          items: {type: string}
+        winnerUnitId: {type: string}
+        pendingChoice:
+          $ref: '#/components/schemas/PendingCombatChoice'
+        tiePushback:
+          type: array
+          items:
+            $ref: '#/components/schemas/CombatChoiceResult'
+    CombatSideResult:
+      type: object
+      additionalProperties: false
+      required: [unitId, playerId, contactFace, diceCount, targetNumber, modifiers, rolls, dice, hits]
+      properties:
+        unitId: {type: string}
+        playerId: {type: integer, minimum: 1}
+        contactFace:
+          type: string
+          enum: [front, rear, right, left]
+        diceCount: {type: integer, minimum: 0}
+        targetNumber: {type: integer}
+        modifiers:
+          type: array
+          items:
+            $ref: '#/components/schemas/CombatModifier'
+        rolls:
+          type: array
+          items: {type: integer}
+        dice:
+          type: array
+          items:
+            $ref: '#/components/schemas/AnnotatedDie'
+        shieldingDiceLost: {type: integer, minimum: 0}
+        championChoiceResolved: {type: boolean}
+        championTargetOfficer: {type: boolean}
+        championDieIndex: {type: integer, minimum: 0}
+        hits: {type: integer, minimum: 0}
+    AnnotatedDie:
+      type: object
+      additionalProperties: false
+      required: [index, value, kind, hits]
+      properties:
+        index: {type: integer, minimum: 0}
+        value: {type: integer}
+        kind: {type: string}
+        hits: {type: integer, minimum: 0}
+        rerolledFrom: {type: integer}
+    CombatModifier:
+      type: object
+      additionalProperties: false
+      required: [label, value]
+      properties:
+        label: {type: string}
+        value: {type: integer}
+    CasualtyResult:
+      type: object
+      additionalProperties: false
+      required: [unitId, miniKey, damage, healthBefore, healthAfter, removed, wasOfficer]
+      properties:
+        unitId: {type: string}
+        miniKey: {type: string}
+        damage: {type: integer, minimum: 0}
+        healthBefore: {type: integer, minimum: 0}
+        healthAfter: {type: integer, minimum: 0}
+        removed: {type: boolean}
+        wasOfficer: {type: boolean}
+        officerDied: {type: boolean}
+        promotedOfficerMiniKey: {type: string}
+    MoraleTestResult:
+      type: object
+      additionalProperties: false
+      required: [unitId, rolls, targetNumber, modifiers, passed, cascade, outcome]
+      properties:
+        unitId: {type: string}
+        rolls:
+          type: array
+          items: {type: integer}
+        targetNumber: {type: integer}
+        modifiers:
+          type: array
+          items:
+            $ref: '#/components/schemas/CombatModifier'
+        passed: {type: boolean}
+        cascade: {type: boolean}
+        outcome: {type: string}
+    CombatChoiceResult:
+      type: object
+      additionalProperties: false
+      required: [choice]
+      properties:
+        choice:
+          type: string
+          enum: [pushback_150, withdraw_25, decline]
+        movingUnitId: {type: string}
+        requestedDistanceMm: {type: number, minimum: 0}
+        movedDistanceMm: {type: number, minimum: 0}
+        axisDx: {type: number}
+        axisDy: {type: number}
+        start:
+          $ref: '#/components/schemas/Position'
+        end:
+          $ref: '#/components/schemas/Position'
+        stoppedBy: {type: string}

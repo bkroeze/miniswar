@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -36,6 +37,47 @@ func TestEnsureSQLiteParentDirSkipsSQLiteDSNs(t *testing.T) {
 
 	if err := ensureSQLiteParentDir(":memory:"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestOpenConfiguresSQLiteBusyTimeout(t *testing.T) {
+	st, err := Open("file:" + filepath.Join(t.TempDir(), "busy.sqlite") + "?_pragma=busy_timeout(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	var timeout int
+	if err := st.db.QueryRow(`pragma busy_timeout`).Scan(&timeout); err != nil {
+		t.Fatal(err)
+	}
+	if timeout != 5000 {
+		t.Fatalf("busy timeout = %d, want 5000", timeout)
+	}
+}
+
+func TestSQLiteDSNReplacesEnforcedPragmas(t *testing.T) {
+	dsn := sqliteDSN("file:test.sqlite?cache=shared&_pragma=busy_timeout(1)&_pragma=main.busy_timeout(2)&_pragma=foreign_keys(0)&_pragma=main.foreign_keys(0)&_pragma=main.journal_mode(WAL)")
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pragmas := parsed.Query()["_pragma"]
+	counts := map[string]int{}
+	values := map[string]string{}
+	for _, pragma := range pragmas {
+		name := sqlitePragmaName(pragma)
+		counts[name]++
+		values[name] = pragma
+	}
+	if counts["busy_timeout"] != 1 || values["busy_timeout"] != "busy_timeout(5000)" {
+		t.Fatalf("busy-timeout pragmas = %v", pragmas)
+	}
+	if counts["foreign_keys"] != 1 || values["foreign_keys"] != "foreign_keys(1)" {
+		t.Fatalf("foreign-key pragmas = %v", pragmas)
+	}
+	if counts["journal_mode"] != 1 {
+		t.Fatalf("unrelated pragmas were not preserved: %v", pragmas)
 	}
 }
 
@@ -136,6 +178,9 @@ func TestOpenMigratesRosterAndRaceColumnsWithoutReplacingExistingRows(t *testing
 	if _, err := db.Exec(`alter table catalog_units drop column race`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(`alter table game_player_access drop column redemption_key_hash`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Exec(`
 insert into catalog_units(
   id, unit_name, nation, a, m, f, s, d, cd, h, pts, base, base_width_mm, base_depth_mm,
@@ -160,6 +205,7 @@ insert into catalog_units(
 		column string
 	}{
 		{"catalog_units", "race"},
+		{"game_player_access", "redemption_key_hash"},
 		{"army_template_units", "attached_to_unit_id"},
 		{"army_units", "attached_to_unit_id"},
 	} {

@@ -1,4 +1,5 @@
 function createMiniswarApp() {
+  let gameEventSource = null;
   return {
     game: null,
     legalActions: [],
@@ -10,8 +11,24 @@ function createMiniswarApp() {
     setupSidebarCollapsed: false,
     newGameConfigOpen: false,
     loadGamesOpen: false,
+    remoteJoinKeysOpen: false,
+    remoteJoinKeys: [],
+    remoteJoinKeyCopyStatus: {},
+    playerAccessTokens: {},
+    gameAccessRequired: false,
+    joinGameOpen: false,
+    joinCredential: "",
+    joinRedemptionKey: "",
+    joinRedemptionJoinKey: "",
+    joinGameLoading: false,
+    joinGameError: "",
     displayMode: "landing",
     gameReadOnly: false,
+    gameEventGameId: "",
+    gameEventGeneration: 0,
+    gameEventRefreshPending: false,
+    gameEventTargetVersion: 0,
+    adminToken: "",
     savedGames: [],
     savedGamesLoading: false,
     armies: [],
@@ -26,6 +43,8 @@ function createMiniswarApp() {
       battlemapId: "old_road",
       player1ArmyId: "",
       player2ArmyId: "",
+      player1Control: "human",
+      player2Control: "human",
       player1: { base: "25x25", count: 12, units: [{ base: "25x25", count: 12 }] },
       player2: { base: "25x25", count: 10, units: [{ base: "25x25", count: 10 }] },
     },
@@ -60,8 +79,176 @@ function createMiniswarApp() {
       return this.displayMode === "landing";
     },
 
+    openJoinGame() {
+      this.joinGameError = "";
+      const pendingJoin = this.pendingJoin();
+      if (pendingJoin) {
+        this.joinCredential = pendingJoin.joinKey;
+        this.joinRedemptionKey = pendingJoin.redemptionKey;
+        this.joinRedemptionJoinKey = pendingJoin.joinKey;
+      }
+      this.joinGameOpen = true;
+      this.$nextTick(() => this.$refs.joinGameCredential?.focus());
+    },
+
+    closeJoinGame() {
+      if (!this.joinGameOpen || this.joinGameLoading) return;
+      this.joinGameOpen = false;
+      this.joinCredential = "";
+      this.joinRedemptionKey = "";
+      this.joinRedemptionJoinKey = "";
+      this.joinGameError = "";
+      this.$nextTick(() => this.$refs.joinGameTrigger?.focus());
+    },
+
+    async submitJoinGame() {
+      if (this.joinGameLoading) return;
+      const credential = this.joinCredential.trim();
+      const isJoinKey = credential.startsWith("join_");
+      const isAccessToken = credential.startsWith("mws_");
+      if (!isJoinKey && !isAccessToken) {
+        this.joinGameError = "Enter a join key beginning with join_ or an access token beginning with mws_.";
+        return;
+      }
+
+      this.joinGameLoading = true;
+      this.joinGameError = "";
+      try {
+        if (isJoinKey && (this.joinRedemptionJoinKey !== credential || !this.joinRedemptionKey)) {
+          const pendingJoin = this.pendingJoin(credential);
+          const bytes = new Uint8Array(32);
+          if (pendingJoin?.joinKey === credential) this.joinRedemptionKey = pendingJoin.redemptionKey;
+          else {
+            crypto.getRandomValues(bytes);
+            this.joinRedemptionKey = `redeem_${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+          }
+          this.joinRedemptionJoinKey = credential;
+        }
+        if (isJoinKey && !this.persistPendingJoin(credential, this.joinRedemptionKey)) {
+          this.joinGameError = "Unable to save join recovery credentials in this browser. Enable session storage and try again.";
+          return;
+        }
+        const response = isAccessToken
+          ? await this.api("/api/games/session", {
+              headers: { Authorization: `Bearer ${credential}` },
+            })
+          : await this.api("/api/games/join", {
+              method: "POST",
+              body: JSON.stringify({ joinKey: credential, redemptionKey: this.joinRedemptionKey }),
+            });
+        if (!response.ok) {
+          this.joinGameError =
+            [...(response.errors || []), ...(response.messages || [])][0] ||
+            "Unable to join game. Check the credential and try again.";
+          return;
+        }
+
+        const token = isAccessToken ? credential : response.accessToken;
+        if (!response.game?.id || response.playerId === undefined || response.playerId === null || !token) {
+          this.joinGameError = "The server returned an incomplete game session. Request a new credential and try again.";
+          return;
+        }
+        const tokenPersisted = this.persistPlayerAccessToken(response.game.id, response.playerId, token);
+        if (isJoinKey && tokenPersisted) this.clearPendingJoin(credential);
+        this.enterGameDisplay();
+        await this.setGameFromResponse(response, { resetSelection: true, readOnly: false });
+        this.messages = [...(response.messages || []), ...(response.errors || [])];
+        this.joinGameOpen = false;
+        this.joinCredential = "";
+        if (!isJoinKey || tokenPersisted) {
+          this.joinRedemptionKey = "";
+          this.joinRedemptionJoinKey = "";
+        }
+        this.joinGameError = "";
+      } catch {
+        this.joinGameError = "Unable to join game. Check your connection and try again.";
+      } finally {
+        this.joinGameLoading = false;
+      }
+    },
+
     enterGameDisplay() {
       this.displayMode = "game";
+    },
+
+    closeGameEvents() {
+      this.gameEventGeneration += 1;
+      gameEventSource?.close();
+      gameEventSource = null;
+      this.gameEventGameId = "";
+      this.gameEventRefreshPending = false;
+      this.gameEventTargetVersion = 0;
+    },
+
+    async waitForGameEventRetry(delay, generation) {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      return generation === this.gameEventGeneration;
+    },
+
+    async refreshGameFromEvents(gameId, generation) {
+      if (this.gameEventRefreshPending) return;
+      this.gameEventRefreshPending = true;
+      let failures = 0;
+      try {
+        while (
+          generation === this.gameEventGeneration &&
+          this.game?.id === gameId &&
+          this.gameEventTargetVersion > Number(this.game.stateVersion || 0)
+        ) {
+          let response = null;
+          try {
+            response = await this.api(`/api/games/${encodeURIComponent(gameId)}`);
+          } catch {}
+          if (generation !== this.gameEventGeneration || this.game?.id !== gameId) return;
+          if (response?.ok && response.game?.id === gameId && Number(response.stateVersion || 0) > Number(this.game.stateVersion || 0)) {
+            failures = 0;
+            await this.setGameFromResponse(response);
+            if (generation !== this.gameEventGeneration || this.game?.id !== gameId) return;
+            this.messages = [...(response.messages || []), ...(response.errors || [])];
+            continue;
+          }
+          failures += 1;
+          if (failures >= 4 || !(await this.waitForGameEventRetry(100 * 2 ** (failures - 1), generation))) break;
+        }
+      } finally {
+        if (generation === this.gameEventGeneration) this.gameEventRefreshPending = false;
+      }
+      if (
+        generation !== this.gameEventGeneration ||
+        this.game?.id !== gameId ||
+        this.gameEventTargetVersion <= Number(this.game.stateVersion || 0)
+      ) return;
+      gameEventSource?.close();
+      gameEventSource = null;
+      this.gameEventGameId = "";
+      setTimeout(() => {
+        if (generation === this.gameEventGeneration && this.game?.id === gameId && !this.isReadOnlyGame()) this.startGameEvents();
+      }, 1000);
+    },
+
+    startGameEvents() {
+      const gameId = this.game?.id;
+      if (!gameId || this.isReadOnlyGame() || typeof EventSource === "undefined") {
+        this.closeGameEvents();
+        return;
+      }
+      if (gameEventSource && this.gameEventGameId === gameId) return;
+      this.closeGameEvents();
+      const generation = this.gameEventGeneration;
+      const source = new EventSource(`/api/games/${encodeURIComponent(gameId)}/events`);
+      gameEventSource = source;
+      this.gameEventGameId = gameId;
+      source.addEventListener("state", (event) => {
+        let notification;
+        try {
+          notification = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+        if (generation !== this.gameEventGeneration || this.game?.id !== gameId || Number(notification.stateVersion || 0) <= Number(this.game.stateVersion || 0)) return;
+        this.gameEventTargetVersion = Math.max(this.gameEventTargetVersion, Number(notification.stateVersion || 0));
+        void this.refreshGameFromEvents(gameId, generation);
+      });
     },
 
     async showNewGameConfig() {
@@ -97,9 +284,167 @@ function createMiniswarApp() {
         battlemapId: this.setup.battlemapId,
         player1ArmyId: this.setup.player1ArmyId,
         player2ArmyId: this.setup.player2ArmyId,
+        player1Control: this.setup.player1Control,
+        player2Control: this.setup.player2Control,
         player1Units: this.setup.player1ArmyId ? [] : this.setup.player1.units.map((unit) => ({ ...parseBase(unit.base), count: unit.count })),
         player2Units: this.setup.player2ArmyId ? [] : this.setup.player2.units.map((unit) => ({ ...parseBase(unit.base), count: unit.count })),
       };
+    },
+
+    playerAccessStorageKey(gameId, playerId) {
+      return `miniswar:game:${String(gameId)}:player:${String(playerId)}:access-token`;
+    },
+
+    pendingJoinStorageKey() {
+      return "miniswar:pending-join";
+    },
+
+    pendingJoins() {
+      try {
+        const stored = JSON.parse(sessionStorage.getItem(this.pendingJoinStorageKey()) || "[]");
+        const candidates = Array.isArray(stored) ? stored : [stored];
+        return candidates.filter(
+          (pending) =>
+            typeof pending?.joinKey === "string" &&
+            pending.joinKey.startsWith("join_") &&
+            typeof pending?.redemptionKey === "string" &&
+            /^redeem_[a-f0-9]{64}$/.test(pending.redemptionKey),
+        );
+      } catch {}
+      return [];
+    },
+
+    pendingJoin(joinKey = "") {
+      const pending = this.pendingJoins();
+      if (joinKey) return pending.find((entry) => entry.joinKey === joinKey) || null;
+      return pending.at(-1) || null;
+    },
+
+    persistPendingJoin(joinKey, redemptionKey) {
+      try {
+        const stored = this.pendingJoins();
+        if (stored.some((entry) => entry.joinKey === joinKey && entry.redemptionKey === redemptionKey)) return true;
+        const pending = stored.filter((entry) => entry.joinKey !== joinKey);
+        pending.push({ joinKey, redemptionKey });
+        sessionStorage.setItem(this.pendingJoinStorageKey(), JSON.stringify(pending));
+        return true;
+      } catch {
+        return false;
+      }
+    },
+
+    clearPendingJoin(joinKey) {
+      try {
+        const pending = this.pendingJoins().filter((entry) => entry.joinKey !== joinKey);
+        if (pending.length) sessionStorage.setItem(this.pendingJoinStorageKey(), JSON.stringify(pending));
+        else sessionStorage.removeItem(this.pendingJoinStorageKey());
+      } catch {}
+    },
+
+    persistPlayerAccessToken(gameId, playerId, accessToken) {
+      if (!gameId || playerId === undefined || playerId === null || !accessToken) return false;
+      const key = this.playerAccessStorageKey(gameId, playerId);
+      this.playerAccessTokens = {
+        ...this.playerAccessTokens,
+        [key]: accessToken,
+      };
+      try {
+        localStorage.setItem(key, accessToken);
+        return true;
+      } catch {
+        // The in-memory copy keeps this tab usable when persistent storage is unavailable.
+        return false;
+      }
+    },
+
+    persistHumanAccessTokens(gameId, playerAccess = []) {
+      if (!gameId) return;
+      for (const access of playerAccess) {
+        if (access?.control !== "human" || !access.accessToken) continue;
+        this.playerAccessTokens = {
+          ...this.playerAccessTokens,
+          [this.playerAccessStorageKey(gameId, access.playerId)]: access.accessToken,
+        };
+        try {
+          localStorage.setItem(this.playerAccessStorageKey(gameId, access.playerId), access.accessToken);
+        } catch {
+          // The in-memory copy keeps this tab usable when persistent storage is unavailable.
+        }
+      }
+    },
+
+    playerAccessToken(gameId, playerId) {
+      if (!gameId || playerId === undefined || playerId === null) return "";
+      const key = this.playerAccessStorageKey(gameId, playerId);
+      if (this.playerAccessTokens[key]) return this.playerAccessTokens[key];
+      try {
+        return localStorage.getItem(key) || "";
+      } catch {
+        return "";
+      }
+    },
+
+    canControlPlayer(playerId) {
+      if (!this.game) return false;
+      if (!this.gameAccessRequired) return true;
+      if (playerId === undefined || playerId === null) return false;
+      return Boolean(this.playerAccessToken(this.game.id, playerId));
+    },
+
+    currentTurnPlayerId() {
+      if (!this.game || this.game.phase === "complete") return null;
+      const pending = this.pendingChoice();
+      if (pending) return pending.playerId ?? pending.player ?? this.game.activePlayer;
+      const combatChoice = this.pendingCombatChoice();
+      if (combatChoice) return combatChoice.winningPlayerId ?? this.game.activePlayer;
+      if (this.isSetupPhase()) return this.currentPlacementUnit()?.playerId ?? null;
+      return this.game.currentActivation?.playerId ?? this.game.activePlayer ?? null;
+    },
+
+    canControlCurrentTurn() {
+      if (!this.game) return false;
+      const playerId = this.currentTurnPlayerId();
+      return playerId === null || this.canControlPlayer(playerId);
+    },
+
+    waitingForPlayerMessage() {
+      const playerId = this.currentTurnPlayerId();
+      if (playerId === null || this.canControlPlayer(playerId)) return "";
+      return `Waiting for Player ${playerId}.`;
+    },
+
+    showRemoteJoinKeys(playerAccess = []) {
+      this.remoteJoinKeys = playerAccess
+        .filter((access) => access?.control === "remote" && access.joinKey)
+        .map((access) => ({ playerId: access.playerId, joinKey: access.joinKey }));
+      this.remoteJoinKeyCopyStatus = {};
+      this.remoteJoinKeysOpen = this.remoteJoinKeys.length > 0;
+      if (this.remoteJoinKeysOpen) {
+        this.$nextTick(() => this.$refs.remoteJoinKeysDialog?.focus());
+      }
+    },
+
+    dismissRemoteJoinKeys() {
+      this.remoteJoinKeysOpen = false;
+      this.remoteJoinKeys = [];
+      this.remoteJoinKeyCopyStatus = {};
+    },
+
+    async copyRemoteJoinKey(access) {
+      if (!access?.joinKey) return;
+      try {
+        if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
+        await navigator.clipboard.writeText(access.joinKey);
+        this.remoteJoinKeyCopyStatus = {
+          ...this.remoteJoinKeyCopyStatus,
+          [access.playerId]: "Copied.",
+        };
+      } catch {
+        this.remoteJoinKeyCopyStatus = {
+          ...this.remoteJoinKeyCopyStatus,
+          [access.playerId]: "Copy failed. Select and copy the key manually.",
+        };
+      }
     },
 
     addSetupUnit(playerId) {
@@ -113,12 +458,15 @@ function createMiniswarApp() {
     },
 
     async createGame() {
+      this.dismissRemoteJoinKeys();
       await Promise.all([this.loadBattlemaps(), this.loadArmies()]);
       const response = await this.api("/api/games", {
         method: "POST",
         body: JSON.stringify(this.setupPayload()),
       });
       if (response.ok) {
+        this.persistHumanAccessTokens(response.game?.id, response.playerAccess || []);
+        this.showRemoteJoinKeys(response.playerAccess || []);
         this.newGameConfigOpen = false;
         await this.setGameFromResponse(response, { resetSelection: true, readOnly: false });
       }
@@ -410,7 +758,7 @@ function createMiniswarApp() {
     async confirmPlacement() {
       if (this.rejectReadOnlyAction()) return;
       const unit = this.currentPlacementUnit();
-      if (!unit || !this.placementPreview || this.hasPendingChoice()) return;
+      if (!unit || !this.canControlPlayer(unit.playerId) || !this.placementPreview || this.hasPendingChoice()) return;
       const response = await this.api(`/api/games/${this.game.id}/placements`, {
         method: "POST",
         body: JSON.stringify({
@@ -479,8 +827,10 @@ function createMiniswarApp() {
       const pending = this.pendingChoice();
       if (!pending || !option?.id) return;
       const unit = this.game?.units?.find((candidate) => candidate.id === (pending.unitId || pending.unit));
+      const playerId = pending.playerId || pending.player || unit?.playerId || this.game.activePlayer;
+      if (!this.canControlPlayer(playerId)) return;
       const payload = {
-        playerId: pending.playerId || pending.player || unit?.playerId || this.game.activePlayer,
+        playerId,
         unitId: pending.unitId || pending.unit || unit?.id || this.currentActivationUnit()?.id,
         type: "resolve_choice",
         choice: option.id,
@@ -530,7 +880,7 @@ function createMiniswarApp() {
     async resolveCombatChoice(combatChoice, distanceMm = 0) {
       if (this.rejectReadOnlyAction()) return;
       const choice = this.pendingCombatChoice();
-      if (!choice) return;
+      if (!choice || !this.canControlPlayer(choice.winningPlayerId)) return;
       this.clearActiveCommand();
       const requestedDistanceMm = distanceMm > 0 ? distanceMm : this.defaultCombatChoiceDistance(combatChoice);
       const payload = {
@@ -556,8 +906,13 @@ function createMiniswarApp() {
         this.messages = ["Resolve the pending choice before rewinding."];
         return;
       }
+      if (!this.adminToken) {
+        this.adminToken = String(window.prompt("Enter the administrator token printed by the server.") || "").trim();
+      }
+      if (!this.adminToken) return;
       const response = await this.api(`/api/games/${this.game.id}/rewind`, {
         method: "POST",
+        headers: { Authorization: `Bearer ${this.adminToken}` },
         body: JSON.stringify({ actionIndex }),
       });
       if (response.ok) {
@@ -566,15 +921,46 @@ function createMiniswarApp() {
         await this.setGameFromResponse(response, { resetSelection: true });
         this.renderArena();
       }
+      if (!response.ok && (response.errors || []).includes("valid administrator bearer token required")) {
+        this.adminToken = "";
+      }
       this.messages = [...(response.messages || []), ...(response.errors || [])];
     },
 
     async api(path, options = {}) {
-      const response = await fetch(path, {
-        headers: { "Content-Type": "application/json" },
-        ...options,
-      });
-      return await response.json();
+      const request = { ...options };
+      const method = String(request.method || "GET").toUpperCase();
+      const versionedGameMutation = /^\/api\/games\/[^/]+\/(placements|activate|actions|rewind)$/.test(path);
+      const authenticatedPlayerMutation = path.match(/^\/api\/games\/([^/]+)\/(placements|activate|actions)$/);
+      let body = null;
+      if (method === "POST" && request.body && (versionedGameMutation || authenticatedPlayerMutation)) {
+        try {
+          const parsed = typeof request.body === "string" ? JSON.parse(request.body) : null;
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) body = parsed;
+        } catch {
+          body = null;
+        }
+      }
+      if (this.game && versionedGameMutation && body) {
+        if (!body.expectedStateVersion) body.expectedStateVersion = this.game.stateVersion;
+        request.body = JSON.stringify(body);
+      }
+
+      const headers = new Headers(request.headers || {});
+      if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+      if (authenticatedPlayerMutation && body) {
+        const gameId = this.game?.id || decodeURIComponent(authenticatedPlayerMutation[1]);
+        const token = this.playerAccessToken(gameId, body.playerId);
+        if (token) headers.set("Authorization", `Bearer ${token}`);
+      }
+      request.headers = headers;
+
+      const response = await fetch(path, request);
+      const payload = await response.json();
+      if (response.status === 409 && payload.game) {
+        await this.setGameFromResponse(payload);
+      }
+      return payload;
     },
 
     activePlayerUnit() {
@@ -681,12 +1067,56 @@ function createMiniswarApp() {
       return String(name || "").trim().replace(/\s+/g, " ").toLocaleLowerCase();
     },
 
+    electedAttachedOfficer(unit) {
+      return (unit?.minis || []).find((mini) => {
+        if (!mini.isAttachment || !mini.isOfficer || mini.removed || mini.isTemporaryOfficer) return false;
+        const role = this.miniRoleInfo(unit, mini);
+        return role.commander || role.champion;
+      }) || null;
+    },
+
+    effectiveActivationNumber(unit) {
+      const officer = this.electedAttachedOfficer(unit);
+      return officer?.stats?.a || unit?.activationNumber || "-";
+    },
+
+    assignedOfficerProfile(unit) {
+      const officer = this.electedAttachedOfficer(unit);
+      if (!officer) return null;
+      const role = this.miniRoleInfo(unit, officer);
+      const type = role.commander ? "Commander" : "Champion";
+      const maximumHealth = this.miniMaxHealth(officer, unit);
+      const race = officer.race || "";
+      const nation = officer.nation || "";
+      return {
+        key: officer.key,
+        name: officer.name || officer.catalogName || officer.key,
+        type,
+        stats: ["a", "m", "f", "s", "d", "cd", "h"].map((key) => ({
+          label: key.toUpperCase(),
+          value: officer.stats?.[key] || (key === "h" ? maximumHealth : "-"),
+        })),
+        health: `${officer.healthRemaining ?? maximumHealth}/${maximumHealth} HP`,
+        origin: race && nation && race !== nation ? `${race} · ${nation}` : race || nation || "Unknown",
+        special: this.specialAbilityNames(officer).join(", ") || "None",
+        equipment: (officer.equipment || []).join(", ") || "None",
+      };
+    },
+
+    miniOfficerMarker(unit, mini) {
+      if (!mini?.isOfficer) return mini?.index;
+      const role = this.miniRoleInfo(unit, mini);
+      if (!role.temporaryOfficer && role.commander) return "C";
+      if (!role.temporaryOfficer && role.champion) return "H";
+      return "O";
+    },
+
     miniRoleInfo(unit, mini) {
       const ownAbilities = this.specialAbilityNames(mini);
       const abilities = ownAbilities.length ? ownAbilities : (unit?.minis?.length === 1 ? this.specialAbilityNames(unit) : []);
       const normalized = abilities.map((ability) => this.normalizedAbilityName(ability));
       const champion = normalized.includes("champion");
-      const commander = normalized.some((ability) => /^command(?:\s*\(\s*\d+\s*\))?$/.test(ability));
+      const commander = normalized.some((ability) => /^command\s*\(\s*\d+\s*\)$/.test(ability));
       const temporaryOfficer = Boolean(mini?.isTemporaryOfficer || mini?.temporaryOfficer);
       const officer = Boolean(mini?.isOfficer);
       const labels = [];
@@ -725,7 +1155,11 @@ function createMiniswarApp() {
     unitDetailMeta(unit) {
       if (!unit) return "";
       const base = unit.base ? `${unit.base.widthMm}x${unit.base.depthMm}mm` : "unknown base";
-      return `${unit.id} · ${base} · activation ${unit.activationNumber}`;
+      const officer = this.electedAttachedOfficer(unit);
+      const activation = officer
+        ? `${this.assignedOfficerProfile(unit).type} ${officer.name || officer.key} A ${this.effectiveActivationNumber(unit)}`
+        : `base A ${this.effectiveActivationNumber(unit)}`;
+      return `${unit.id} · ${base} · activation ${activation}`;
     },
 
     unitOfficerLabel(unit) {
@@ -743,29 +1177,16 @@ function createMiniswarApp() {
       return [...abilities].join(", ") || "None";
     },
 
-    unitMiniProfiles(unit) {
-      return (unit?.minis || [])
-        .filter((mini) => {
-          const role = this.miniRoleInfo(unit, mini);
-          return role.champion || role.commander || role.officer || role.temporaryOfficer;
-        })
-        .map((mini) => ({
-          key: mini.key,
-          name: mini.name || mini.catalogName || mini.key,
-          summary: this.miniProfileSummary(unit, mini),
-        }));
-    },
 
-    miniProfileSummary(unit, mini) {
-      const role = this.miniRoleInfo(unit, mini);
-      const health = mini.removed ? "removed" : `${mini.healthRemaining ?? this.miniMaxHealth(mini, unit)}/${this.miniMaxHealth(mini, unit)} HP`;
-      const abilities = this.specialAbilityNames(mini);
-      return `${role.labels.join(", ") || "figure"} · ${health}${abilities.length ? ` · ${abilities.join(", ")}` : ""}`;
-    },
 
     miniAccessibleLabel(unit, mini) {
       const role = this.miniRoleInfo(unit, mini);
-      const status = role.labels.length ? role.labels.join(", ") : `figure ${mini.index}`;
+      let status = `figure ${mini.index}`;
+      if (mini.isOfficer && role.temporaryOfficer) status = "temporary officer";
+      else if (mini.isOfficer && role.commander) status = "elected commander";
+      else if (mini.isOfficer && role.champion) status = "elected champion";
+      else if (mini.isOfficer) status = "officer";
+      else if (role.commander || role.champion) status = `${status}, ${role.commander ? "commander" : "champion"} character`;
       return `${mini.name || mini.key}, ${status}, ${mini.healthRemaining ?? this.miniMaxHealth(mini, unit)} health`;
     },
 
@@ -865,6 +1286,7 @@ function createMiniswarApp() {
     },
 
     legalActionSummaries() {
+      if (!this.canControlCurrentTurn()) return [];
       return (this.legalActionDetails || []).map((action) => {
         const targets = this.actionTargetOptions(action.type).map((target) => this.targetLabelForAction(action.type, target));
         const constraints = [];
@@ -905,11 +1327,23 @@ function createMiniswarApp() {
     },
 
     canActivate() {
-      return Boolean(this.game && !this.isReadOnlyGame() && !this.hasPendingChoice() && !this.game.currentActivation && this.selectedActivatableUnit());
+      return Boolean(
+        this.game &&
+          !this.isReadOnlyGame() &&
+          !this.hasPendingChoice() &&
+          !this.game.currentActivation &&
+          this.canControlPlayer(this.game.activePlayer) &&
+          this.selectedActivatableUnit(),
+      );
     },
 
     canAct() {
-      return Boolean(this.game?.currentActivation && !this.isReadOnlyGame() && !this.hasPendingChoice());
+      return Boolean(
+        this.game?.currentActivation &&
+          !this.isReadOnlyGame() &&
+          !this.hasPendingChoice() &&
+          this.canControlPlayer(this.game.currentActivation.playerId),
+      );
     },
 
     isCommandActive(type, direction = "") {
@@ -1005,9 +1439,43 @@ function createMiniswarApp() {
       return `Pivot axis: officer ${officer || ""}`;
     },
 
+    actionHistoryTitle(action) {
+      const labels = {
+        place: "Placed",
+        activate: "Activated",
+        move: "Moved",
+        pivot: "Pivoted",
+        about_face: "Turned about",
+        shoot: "Shot",
+        skip: "Skipped",
+        combat_pushback: "Resolved combat movement",
+        resolve_choice: "Resolved choice",
+        discorporate: "Discorporated",
+        fire_breath: "Used Fire Breath",
+        poisonous_breath: "Used Poisonous Breath",
+      };
+      const label = labels[action?.type] || this.actionLabel(action?.type || "action");
+      const unit = this.game?.units?.find((candidate) => candidate.id === action?.unitId);
+      const subject = unit?.name || action?.unitId || `Player ${action?.playerId || "?"}`;
+      return `${action?.index ?? "?"}: ${label} — ${subject}`;
+    },
+
     actionHistoryDetail(action) {
-      if (!action?.result) return "";
-      return JSON.stringify(action.result);
+      const messages = Array.isArray(action?.messages) ? action.messages.filter((message) => typeof message === "string" && message.trim()) : [];
+      if (messages.length) return messages.join(" ");
+      const result = action?.result || {};
+      if (action?.type === "activate" && Array.isArray(result.roll)) {
+        return `Rolled ${result.roll.join(" and ")} against ${result.target}; activation ${result.success ? "succeeded" : "failed"}.`;
+      }
+      const movement = result.movement;
+      if (movement?.distanceMm !== undefined) {
+        return `Moved ${Math.round(movement.distanceMm)}mm${movement.status ? ` (${String(movement.status).replaceAll("_", " ")})` : ""}.`;
+      }
+      const attack = result.shooting || result.fireBreath || result.poisonousBreath;
+      if (attack) {
+        return `${attack.weapon || this.actionHistoryTitle(action).split(": ")[1]} targeted ${attack.targetUnitId || "an enemy"} for ${attack.hits || 0} hit(s).`;
+      }
+      return "Action completed.";
     },
 
     stagedResolutionLabel() {
@@ -1019,6 +1487,8 @@ function createMiniswarApp() {
       if (this.showLanding()) return "Choose how to begin";
       if (!this.game) return "Loading";
       if (this.isReadOnlyGame()) return `Read-only step ${this.gameStep()}`;
+      const waiting = this.waitingForPlayerMessage();
+      if (waiting) return waiting;
       if (this.game.phase === "complete") {
         return this.game.winnerPlayerId ? `Game complete: player ${this.game.winnerPlayerId} wins` : "Game complete: draw";
       }
@@ -1044,6 +1514,8 @@ function createMiniswarApp() {
     gameplayBanner() {
       if (!this.game) return "";
       if (this.isReadOnlyGame()) return `Read-only Historical Step ${this.gameStep()}`;
+      const waiting = this.waitingForPlayerMessage();
+      if (waiting) return waiting;
       if (this.game.phase === "complete") {
         return this.game.winnerPlayerId ? `Game Complete - Player ${this.game.winnerPlayerId} Wins` : "Game Complete - Draw";
       }
@@ -1075,18 +1547,25 @@ function createMiniswarApp() {
     },
 
     async setGameFromResponse(response, options = {}) {
+      if (Object.prototype.hasOwnProperty.call(response, "accessRequired")) {
+        this.gameAccessRequired = Boolean(response.accessRequired);
+      } else if (response.game?.id && response.game.id !== this.game?.id) {
+        this.gameAccessRequired = false;
+      }
       this.legalActions.splice(0, this.legalActions.length, ...(response.legalActions || []));
       this.legalActionDetails.splice(0, this.legalActionDetails.length, ...(response.legalActionDetails || []));
       await this.setGame(response.game, options);
       await this.$nextTick();
       this.renderOverlays();
+      if (this.isReadOnlyGame()) this.closeGameEvents();
+      else this.startGameEvents();
     },
 
     async setGame(game, options = {}) {
       const previousActivationUnitId = this.game?.currentActivation?.unitId || "";
       this.game = game;
       if (options.readOnly !== undefined) this.gameReadOnly = Boolean(options.readOnly);
-      if (this.isReadOnlyGame()) {
+      if (this.isReadOnlyGame() || !this.canControlCurrentTurn()) {
         this.placementPreview = null;
         this.clearActiveCommand();
       }
@@ -1218,6 +1697,7 @@ function createMiniswarApp() {
         if (!clickedUnit) this.rejectReadOnlyAction();
         return;
       }
+      if (!this.canControlCurrentTurn()) return;
       if (this.hasPendingChoice()) return;
       if (!this.isSetupPhase()) {
         if (clickedUnit) return;
@@ -1473,7 +1953,7 @@ function createMiniswarApp() {
           text.setAttribute("y", mini.depthMm / 2 + 4);
           text.setAttribute("text-anchor", "middle");
           text.setAttribute("class", "mini-text");
-          text.textContent = role.champion ? "CH" : role.commander ? "CO" : role.temporaryOfficer ? "TO" : role.officer ? "O" : mini.index;
+          text.textContent = this.miniOfficerMarker(unit, mini);
           miniGroup.appendChild(text);
           group.appendChild(miniGroup);
         }
@@ -1497,7 +1977,7 @@ function createMiniswarApp() {
       const root = document.querySelector('[x-ref="overlays"]');
       if (!root) return;
       root.replaceChildren();
-      if (!this.game || this.isReadOnlyGame() || this.isSetupPhase()) return;
+      if (!this.game || this.isReadOnlyGame() || this.isSetupPhase() || !this.canControlCurrentTurn()) return;
       if (this.pendingChoice()) return;
       if (this.pendingCombatChoice()) {
         this.renderCombatChoiceOverlay(root);
@@ -1765,6 +2245,7 @@ function createMiniswarApp() {
 }
 
 function createArmiesManager() {
+  let rosterMutationQueue = Promise.resolve();
   return {
     mode: "template",
     selectedId: "",
@@ -1775,6 +2256,31 @@ function createArmiesManager() {
     filterOptions: { nations: [], terrains: [] },
     filters: { nation: "", terrain: "" },
     messages: [],
+    joiningUnitId: "",
+    templateJSONBusy: "",
+    officerAssignmentPending: false,
+    selectionGeneration: 0,
+
+    selectedContext() {
+      return { generation: this.selectionGeneration, mode: this.mode, id: this.selected?.id || "" };
+    },
+
+    selectedContextIsCurrent(context) {
+      return Boolean(
+        context?.id &&
+        context.generation === this.selectionGeneration &&
+        context.mode === this.mode &&
+        context.id === this.selected?.id
+      );
+    },
+
+    applySelectedResponse(response, context) {
+      if (!this.selectedContextIsCurrent(context)) return false;
+      if (response.ok) this.selected = context.mode === "template" ? response.template : response.army;
+      this.syncSelectedListSummary();
+      if (context.mode === "template" && this.selected) this.updateTemplateURL(this.selected.name);
+      return true;
+    },
 
     async initArmies() {
       await Promise.all([this.loadFilters(), this.loadCatalog(), this.loadTemplates(), this.loadArmies()]);
@@ -1785,8 +2291,168 @@ function createArmiesManager() {
     },
 
     async api(path, options = {}) {
-      const response = await fetch(path, { headers: { "Content-Type": "application/json" }, ...options });
-      return await response.json();
+      const request = async () => {
+        const response = await fetch(path, { headers: { "Content-Type": "application/json" }, ...options });
+        return await response.json();
+      };
+      if (String(options.method || "GET").toUpperCase() === "GET") return await request();
+      const pending = rosterMutationQueue.then(request, request);
+      rosterMutationQueue = pending.then(
+        () => undefined,
+        () => undefined,
+      );
+      return await pending;
+    },
+
+    apiFeedback(payload) {
+      return [
+        ...(Array.isArray(payload?.messages) ? payload.messages : []),
+        ...(Array.isArray(payload?.errors) ? payload.errors : []),
+      ]
+        .filter((message) => typeof message === "string" && message.trim())
+        .map((message) => message.trim());
+    },
+
+    async readJSONResponse(response) {
+      try {
+        return await response.json();
+      } catch {
+        return null;
+      }
+    },
+
+    templateJSONFilename(response) {
+      const disposition = response.headers.get("Content-Disposition") || "";
+      const encodedMatch = disposition.match(/filename\*\s*=\s*(?:UTF-8'')?([^;]+)/i);
+      const filenameMatch = disposition.match(/filename\s*=\s*(?:"([^"]+)"|([^;]+))/i);
+      let filename = encodedMatch?.[1] || filenameMatch?.[1] || filenameMatch?.[2] || "";
+      filename = filename.trim().replace(/^["']|["']$/g, "");
+      try {
+        filename = decodeURIComponent(filename);
+      } catch {
+        filename = "";
+      }
+      filename = (filename.split(/[\\/]/).pop() || "")
+        .replace(/[\u0000-\u001f\u007f]/g, "")
+        .replace(/[<>:"|?*]/g, "-")
+        .trim();
+      if (!filename) {
+        const stem = String(this.selected?.name || "army-template")
+          .normalize("NFKD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .toLocaleLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-+|-+$/g, "");
+        filename = `${stem || "army-template"}.json`;
+      } else if (!filename.toLocaleLowerCase().endsWith(".json")) {
+        filename += ".json";
+      }
+      return filename;
+    },
+
+    chooseTemplateJSONFile() {
+      if (!this.selected || this.mode !== "template" || this.templateJSONBusy) return false;
+      this.$refs.templateJSONFile?.click();
+      return true;
+    },
+
+    async saveTemplateJSON() {
+      if (!this.selected || this.mode !== "template" || this.templateJSONBusy) return false;
+      const template = this.selected;
+      this.templateJSONBusy = "save";
+      this.messages = [];
+      try {
+        const response = await fetch(`/api/army-templates/${encodeURIComponent(template.id)}/export`, {
+          headers: { Accept: "application/json" },
+        });
+        if (!response.ok) {
+          const payload = await this.readJSONResponse(response);
+          const status = response.status ? ` (HTTP ${response.status})` : "";
+          this.messages = this.apiFeedback(payload);
+          if (!this.messages.length) this.messages = [`Could not save ${template.name} as JSON${status}.`];
+          return false;
+        }
+
+        const filename = this.templateJSONFilename(response);
+        const blob = await response.blob();
+        const objectURL = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = objectURL;
+        link.download = filename;
+        link.hidden = true;
+        try {
+          document.body.appendChild(link);
+          link.click();
+        } finally {
+          link.remove();
+          URL.revokeObjectURL(objectURL);
+        }
+        this.messages = [`Saved ${template.name} as ${filename}.`];
+        return true;
+      } catch (error) {
+        const detail = error instanceof Error && error.message ? `: ${error.message}` : "";
+        this.messages = [`Could not save ${template.name} as JSON${detail}.`];
+        return false;
+      } finally {
+        this.templateJSONBusy = "";
+      }
+    },
+
+    async loadTemplateJSON(event) {
+      const input = event?.target;
+      const file = input?.files?.[0];
+      if (!file) return false;
+      if (!this.selected || this.mode !== "template" || this.templateJSONBusy) {
+        input.value = "";
+        return false;
+      }
+
+      const fileLabel = file.name || "selected file";
+      const generation = this.selectionGeneration;
+      this.templateJSONBusy = "load";
+      this.messages = [];
+      try {
+        let portableDocument;
+        try {
+          portableDocument = JSON.parse(await file.text());
+        } catch {
+          this.messages = [`${fileLabel} is not valid JSON. Choose a JSON file exported from an army template.`];
+          return false;
+        }
+
+        const response = await fetch("/api/army-templates/import", {
+          method: "POST",
+          headers: { Accept: "application/json", "Content-Type": "application/json" },
+          body: JSON.stringify(portableDocument),
+        });
+        const payload = await this.readJSONResponse(response);
+        if (!response.ok || !payload?.ok || !payload?.template?.id) {
+          const status = response.status ? ` (HTTP ${response.status})` : "";
+          this.messages = this.apiFeedback(payload);
+          if (!this.messages.length) this.messages = [`Could not load ${fileLabel}${status}.`];
+          return false;
+        }
+
+        await this.loadTemplates();
+        if (generation !== this.selectionGeneration) return false;
+        await this.selectTemplate(payload.template.id);
+        if (this.mode !== "template" || this.selectedId !== payload.template.id) {
+          this.messages = [`Imported ${payload.template.name || fileLabel}, but could not select the new template.`];
+          return false;
+        }
+        this.messages = [
+          `Loaded ${this.selected.name} from ${fileLabel}.`,
+          ...this.apiFeedback(payload),
+        ];
+        return true;
+      } catch (error) {
+        const detail = error instanceof Error && error.message ? `: ${error.message}` : "";
+        this.messages = [`Could not load ${fileLabel}${detail}.`];
+        return false;
+      } finally {
+        this.templateJSONBusy = "";
+        input.value = "";
+      }
     },
 
     async loadFilters() {
@@ -1813,61 +2479,70 @@ function createArmiesManager() {
     },
 
     async createTemplate() {
+      const generation = this.selectionGeneration;
       const response = await this.api("/api/army-templates", { method: "POST", body: JSON.stringify({ name: "New Template", targetPoints: 1000 }) });
       await this.loadTemplates();
-      if (response.ok) await this.selectTemplate(response.template.id);
+      if (response.ok && generation === this.selectionGeneration) await this.selectTemplate(response.template.id);
+      if (generation !== this.selectionGeneration && this.selected?.id !== response.template?.id) return;
       this.messages = [...(response.messages || []), ...(response.errors || [])];
     },
 
     async createArmy() {
+      const generation = this.selectionGeneration;
       const response = await this.api("/api/armies", { method: "POST", body: JSON.stringify({ name: "New Army", targetPoints: 1000 }) });
       await this.loadArmies();
-      if (response.ok) await this.selectArmy(response.army.id);
+      if (response.ok && generation === this.selectionGeneration) await this.selectArmy(response.army.id);
+      if (generation !== this.selectionGeneration && this.selected?.id !== response.army?.id) return;
       this.messages = [...(response.messages || []), ...(response.errors || [])];
     },
 
     async createArmyFromSelected() {
       if (!this.selected || this.mode !== "template") return;
+      const context = this.selectedContext();
       const response = await this.api("/api/armies/from-template", {
         method: "POST",
-        body: JSON.stringify({ templateId: this.selected.id, name: this.selected.name }),
+        body: JSON.stringify({ templateId: context.id, name: this.selected.name }),
       });
       await this.loadArmies();
-      if (response.ok) await this.selectArmy(response.army.id);
+      if (response.ok && this.selectedContextIsCurrent(context)) await this.selectArmy(response.army.id);
+      if (!this.selectedContextIsCurrent(context) && this.selected?.id !== response.army?.id) return;
       this.messages = [...(response.messages || []), ...(response.errors || [])];
     },
 
     async selectTemplate(id) {
+      const generation = ++this.selectionGeneration;
       const response = await this.api(`/api/army-templates/${id}`);
-      if (response.ok) {
+      if (response.ok && generation === this.selectionGeneration) {
         this.mode = "template";
         this.selectedId = id;
         this.selected = response.template;
+        this.joiningUnitId = "";
         this.updateTemplateURL(this.selected.name);
       }
     },
 
     async selectArmy(id) {
+      const generation = ++this.selectionGeneration;
       const response = await this.api(`/api/armies/${id}`);
-      if (response.ok) {
+      if (response.ok && generation === this.selectionGeneration) {
         this.mode = "army";
         this.selectedId = id;
         this.selected = response.army;
+        this.joiningUnitId = "";
         this.clearTemplateURL();
       }
     },
 
     async saveSelectedMeta() {
       if (!this.selected) return;
+      const context = this.selectedContext();
       this.syncSelectedListSummary();
-      const path = this.mode === "template" ? `/api/army-templates/${this.selected.id}` : `/api/armies/${this.selected.id}`;
+      const path = context.mode === "template" ? `/api/army-templates/${context.id}` : `/api/armies/${context.id}`;
       const response = await this.api(path, {
         method: "PATCH",
         body: JSON.stringify({ name: this.selected.name, targetPoints: this.selected.targetPoints }),
       });
-      if (response.ok) this.selected = this.mode === "template" ? response.template : response.army;
-      this.syncSelectedListSummary();
-      if (this.mode === "template") this.updateTemplateURL(this.selected.name);
+      if (!this.applySelectedResponse(response, context)) return;
       await Promise.all([this.loadTemplates(), this.loadArmies()]);
     },
 
@@ -1875,37 +2550,42 @@ function createArmiesManager() {
       if (!this.selected) {
         await this.createTemplate();
       }
-      const path = this.mode === "template" ? `/api/army-templates/${this.selected.id}/units` : `/api/armies/${this.selected.id}/units`;
+      const context = this.selectedContext();
+      if (!context.id) return;
+      const path = context.mode === "template" ? `/api/army-templates/${context.id}/units` : `/api/armies/${context.id}/units`;
       const response = await this.api(path, {
         method: "POST",
-        body: JSON.stringify({ catalogUnitId: unit.id, moniker: unit.unitName }),
+        body: JSON.stringify({
+          catalogUnitId: unit.id,
+          moniker: unit.unitName,
+          miniCount: this.attachmentKind({ catalogUnit: unit }) ? 1 : undefined,
+        }),
       });
-      if (response.ok) this.selected = this.mode === "template" ? response.template : response.army;
-      if (this.mode === "template") this.updateTemplateURL(this.selected.name);
+      if (!this.applySelectedResponse(response, context)) return;
       await Promise.all([this.loadTemplates(), this.loadArmies()]);
       this.messages = [...(response.messages || []), ...(response.errors || [])];
     },
 
-    async saveLine(line) {
+    async saveLine(line, confirmation = "") {
+      const context = this.selectedContext();
+      if (!context.id) return;
       this.syncSelectedListSummary();
       const path =
-        this.mode === "template"
-          ? `/api/army-templates/${this.selected.id}/units/${line.id}`
-          : `/api/armies/${this.selected.id}/units/${line.id}`;
+        context.mode === "template"
+          ? `/api/army-templates/${context.id}/units/${line.id}`
+          : `/api/armies/${context.id}/units/${line.id}`;
       const response = await this.api(path, {
         method: "PATCH",
         body: JSON.stringify({
-          moniker: this.mode === "template" ? line.defaultMoniker : line.moniker,
+          moniker: context.mode === "template" ? line.defaultMoniker : line.moniker,
           miniCount: line.miniCount,
           currentHealth: line.currentHealth,
           attachedToUnitId: line.attachedToUnitId || null,
         }),
       });
-      if (response.ok) this.selected = this.mode === "template" ? response.template : response.army;
-      this.syncSelectedListSummary();
-      if (this.mode === "template") this.updateTemplateURL(this.selected.name);
+      if (!this.applySelectedResponse(response, context)) return;
       await Promise.all([this.loadTemplates(), this.loadArmies()]);
-      this.messages = [...(response.messages || []), ...(response.errors || [])];
+      this.messages = [...(response.ok && confirmation ? [confirmation] : []), ...(response.messages || []), ...(response.errors || [])];
     },
 
     syncSelectedListSummary() {
@@ -1938,13 +2618,14 @@ function createArmiesManager() {
     },
 
     async removeLine(line) {
+      const context = this.selectedContext();
+      if (!context.id) return;
       const path =
-        this.mode === "template"
-          ? `/api/army-templates/${this.selected.id}/units/${line.id}`
-          : `/api/armies/${this.selected.id}/units/${line.id}`;
+        context.mode === "template"
+          ? `/api/army-templates/${context.id}/units/${line.id}`
+          : `/api/armies/${context.id}/units/${line.id}`;
       const response = await this.api(path, { method: "DELETE" });
-      if (response.ok) this.selected = this.mode === "template" ? response.template : response.army;
-      if (this.mode === "template") this.updateTemplateURL(this.selected.name);
+      if (!this.applySelectedResponse(response, context)) return;
       await Promise.all([this.loadTemplates(), this.loadArmies()]);
     },
 
@@ -1968,7 +2649,7 @@ function createArmiesManager() {
 
     attachmentKind(line) {
       const abilities = this.lineAbilities(line);
-      if (abilities.some((ability) => /^command(?:\s*\(\s*\d+\s*\))?$/.test(ability))) return "Command";
+      if (abilities.some((ability) => /^command\s*\(\s*\d+\s*\)$/.test(ability))) return "Commander";
       if (abilities.includes("champion")) return "Champion";
       return "";
     },
@@ -1976,18 +2657,88 @@ function createArmiesManager() {
     attachmentParentOptions(line) {
       const kind = this.attachmentKind(line);
       if (!kind) return [];
-      return (this.selected?.units || []).filter((candidate) => {
-        if (candidate.id === line.id || candidate.attachedToUnitId) return false;
+      const units = this.selected?.units || [];
+      return units.filter((candidate) => {
+        if (candidate.id === line.id || candidate.attachedToUnitId || this.attachmentKind(candidate)) return false;
+        if (units.some((officer) => officer.id !== line.id && officer.attachedToUnitId === candidate.id)) return false;
         const maxFigures = this.lineMaxFigures(candidate);
-        const attachedFigures = (this.selected?.units || [])
-          .filter((attachment) => attachment.id !== line.id && attachment.attachedToUnitId === candidate.id)
-          .reduce((total, attachment) => total + Number(attachment.miniCount || 0), 0);
-        if (!maxFigures || Number(candidate.miniCount || 0) + attachedFigures + 1 > maxFigures) return false;
-        if (kind === "Command") return true;
+        if (!maxFigures || Number(candidate.miniCount || 0) + 1 > maxFigures) return false;
+        if (kind === "Commander") return true;
         const candidateRace = candidate.catalogUnit?.race || candidate.catalogUnit?.nation;
         const attachmentRace = line.catalogUnit?.race || line.catalogUnit?.nation;
         return String(candidateRace || "").toLocaleLowerCase() === String(attachmentRace || "").toLocaleLowerCase();
       });
+    },
+
+    toggleJoinUnit(line) {
+      if (!this.attachmentKind(line) || line.attachedToUnitId) return;
+      this.joiningUnitId = this.joiningUnitId === line.id ? "" : line.id;
+    },
+
+    async joinUnit(line, parent) {
+      if (this.officerAssignmentPending) return;
+      if (!this.attachmentParentOptions(line).some((candidate) => candidate.id === parent.id)) {
+        this.messages = [`${this.lineDisplayName(parent)} is no longer eligible for an officer.`];
+        return;
+      }
+      this.joiningUnitId = "";
+      await this.assignOfficer(line, parent.id, `${this.lineDisplayName(line)} joined ${this.lineDisplayName(parent)} as its officer.`);
+    },
+
+    async leaveUnit(line) {
+      if (this.officerAssignmentPending) return;
+      const parent = (this.selected?.units || []).find((candidate) => candidate.id === line.attachedToUnitId);
+      this.joiningUnitId = "";
+      const parentName = parent ? this.lineDisplayName(parent) : "its unit";
+      await this.assignOfficer(line, null, `${this.lineDisplayName(line)} left ${parentName} and is now standalone.`);
+    },
+
+    async assignOfficer(line, attachedToUnitId, confirmation) {
+      const context = this.selectedContext();
+      if (!context.id) return;
+      this.officerAssignmentPending = true;
+      try {
+        const path =
+          context.mode === "template"
+            ? `/api/army-templates/${context.id}/units/${line.id}`
+            : `/api/armies/${context.id}/units/${line.id}`;
+        const response = await this.api(path, {
+          method: "PATCH",
+          body: JSON.stringify({
+            moniker: context.mode === "template" ? line.defaultMoniker : line.moniker,
+            miniCount: 1,
+            currentHealth: line.currentHealth,
+            attachedToUnitId,
+          }),
+        });
+        if (!this.applySelectedResponse(response, context)) return;
+        await Promise.all([this.loadTemplates(), this.loadArmies()]);
+        if (!this.selectedContextIsCurrent(context)) return;
+        this.messages = [...(response.ok && confirmation ? [confirmation] : []), ...(response.messages || []), ...(response.errors || [])];
+      } finally {
+        this.officerAssignmentPending = false;
+      }
+    },
+
+    rosterDisplayGroups() {
+      const units = this.selected?.units || [];
+      const officersByParent = new Map();
+      for (const officer of units) {
+        if (officer.attachedToUnitId && units.some((candidate) => candidate.id === officer.attachedToUnitId)) {
+          officersByParent.set(officer.attachedToUnitId, officer);
+        }
+      }
+      const groupedOfficerIds = new Set([...officersByParent.values()].map((officer) => officer.id));
+      return units
+        .filter((line) => !groupedOfficerIds.has(line.id))
+        .map((parent) => {
+          const officer = officersByParent.get(parent.id) || null;
+          return {
+            id: officer ? `unit-${parent.id}-officer-${officer.id}` : `unit-${parent.id}`,
+            parent,
+            officer,
+          };
+        });
     },
 
     lineMaxFigures(line) {

@@ -51,10 +51,14 @@ func TestSpecialRuleUIBindings(t *testing.T) {
 			`x-model.number="discorporate.y"`,
 			`:max="battlemapWidth()"`,
 			`:max="battlemapHeight()"`,
+			`assignedOfficerProfile(detailUnit())`,
+			`class="assigned-officer-statblock"`,
 		},
 		"web/templates/armies.html": {
-			`x-model="line.attachedToUnitId"`,
-			`attachmentParentOptions(line)`,
+			`rosterDisplayGroups()`,
+			`@click="toggleJoinUnit(group.parent)"`,
+			`@click="joinUnit(group.parent, target)"`,
+			`@click="leaveUnit(group.officer)"`,
 		},
 		"web/templates/battlemaps.html": {
 			`<option value="water">`,
@@ -63,6 +67,10 @@ func TestSpecialRuleUIBindings(t *testing.T) {
 		"web/static/app.js": {
 			`type: "resolve_choice"`,
 			`attachedToUnitId: line.attachedToUnitId || null`,
+			`miniCount: this.attachmentKind({ catalogUnit: unit }) ? 1 : undefined`,
+			`miniCount: 1`,
+			`this.effectiveActivationNumber(unit)`,
+			`this.miniOfficerMarker(unit, mini)`,
 			`action?.actionTargets`,
 			`target.canUseIndirect`,
 			`candidate.catalogUnit?.race || candidate.catalogUnit?.nation`,
@@ -80,15 +88,295 @@ func TestSpecialRuleUIBindings(t *testing.T) {
 	}
 }
 
+func TestArmyTemplateJSONUIWiring(t *testing.T) {
+	root := repoRoot(t)
+	armiesHTML := mustReadFile(t, filepath.Join(root, "web/templates/armies.html"))
+	for _, binding := range []string{
+		`x-show="mode === 'template'"`,
+		`id="army-template-json-file"`,
+		`name="army-template-json-file"`,
+		`accept=".json,application/json"`,
+		`@change="loadTemplateJSON($event)"`,
+		`id="load-template-json"`,
+		`name="load-template-json"`,
+		`@click="chooseTemplateJSONFile()"`,
+		`id="save-template-json"`,
+		`name="save-template-json"`,
+		`@click="saveTemplateJSON()"`,
+	} {
+		if !strings.Contains(armiesHTML, binding) {
+			t.Errorf("army template JSON controls are missing UI binding %q", binding)
+		}
+	}
+
+	appJS := mustReadFile(t, filepath.Join(root, "web/static/app.js"))
+	save := appMethodSource(t, appJS, "async saveTemplateJSON()")
+	for _, requirement := range []string{
+		`/export`,
+		`response.blob()`,
+		`link.download = filename`,
+		`this.messages =`,
+	} {
+		if !strings.Contains(save, requirement) {
+			t.Errorf("saveTemplateJSON must include %q; source:\n%s", requirement, save)
+		}
+	}
+
+	load := appMethodSource(t, appJS, "async loadTemplateJSON(event)")
+	for _, requirement := range []string{
+		`JSON.parse(await file.text())`,
+		`"/api/army-templates/import"`,
+		`method: "POST"`,
+		`await this.loadTemplates()`,
+		`await this.selectTemplate(payload.template.id)`,
+		`input.value = ""`,
+		`this.messages =`,
+	} {
+		if !strings.Contains(load, requirement) {
+			t.Errorf("loadTemplateJSON must include %q; source:\n%s", requirement, load)
+		}
+	}
+}
+
+func TestRemotePlayerAccessUIWiring(t *testing.T) {
+	root := repoRoot(t)
+	indexHTML := mustReadFile(t, filepath.Join(root, "web/templates/index.html"))
+	for _, binding := range []string{
+		`x-model="setup.player1Control"`,
+		`x-model="setup.player2Control"`,
+		`<option value="human">Human</option>`,
+		`<option value="remote">Remote</option>`,
+		`x-show="remoteJoinKeysOpen"`,
+		`aria-labelledby="remote-access-title"`,
+		`x-for="access in remoteJoinKeys"`,
+		`x-text="access.joinKey"`,
+		`@click="copyRemoteJoinKey(access)"`,
+		`role="status"`,
+		`@click="dismissRemoteJoinKeys()"`,
+	} {
+		if !strings.Contains(indexHTML, binding) {
+			t.Errorf("remote player access UI is missing binding %q", binding)
+		}
+	}
+	if strings.Count(indexHTML, `<option value="human">Human</option>`) != 2 ||
+		strings.Count(indexHTML, `<option value="remote">Remote</option>`) != 2 {
+		t.Error("each player control selector must emit the exact human and remote values")
+	}
+
+	appJS := mustReadFile(t, filepath.Join(root, "web/static/app.js"))
+	for _, defaultControl := range []string{
+		`player1Control: "human"`,
+		`player2Control: "human"`,
+	} {
+		if !strings.Contains(appJS, defaultControl) {
+			t.Errorf("new-game setup is missing default %q", defaultControl)
+		}
+	}
+
+	setupPayload := appMethodSource(t, appJS, "setupPayload()")
+	for _, field := range []string{
+		`player1Control: this.setup.player1Control`,
+		`player2Control: this.setup.player2Control`,
+	} {
+		if !strings.Contains(setupPayload, field) {
+			t.Errorf("setupPayload must send %q; source:\n%s", field, setupPayload)
+		}
+	}
+
+	storageKey := appMethodSource(t, appJS, "playerAccessStorageKey(gameId, playerId)")
+	for _, scope := range []string{`${String(gameId)}`, `${String(playerId)}`, `access-token`} {
+		if !strings.Contains(storageKey, scope) {
+			t.Errorf("player access storage key must be scoped by game and player using %q; source:\n%s", scope, storageKey)
+		}
+	}
+	persist := appMethodSource(t, appJS, "persistHumanAccessTokens(gameId, playerAccess = [])")
+	for _, requirement := range []string{
+		`access?.control !== "human"`,
+		`access.accessToken`,
+		`localStorage.setItem`,
+		`this.playerAccessStorageKey(gameId, access.playerId)`,
+	} {
+		if !strings.Contains(persist, requirement) {
+			t.Errorf("human access token persistence must include %q; source:\n%s", requirement, persist)
+		}
+	}
+
+	api := appMethodSource(t, appJS, "async api(path, options = {})")
+	for _, requirement := range []string{
+		`(placements|activate|actions)$/`,
+		`(placements|activate|actions|rewind)$`,
+		`try {`,
+		`JSON.parse(request.body)`,
+		`body = null`,
+		`this.playerAccessToken(gameId, body.playerId)`,
+		`if (token) headers.set("Authorization", ` + "`Bearer ${token}`" + `)`,
+	} {
+		if !strings.Contains(api, requirement) {
+			t.Errorf("authenticated mutation wiring must include %q; source:\n%s", requirement, api)
+		}
+	}
+
+	showKeys := appMethodSource(t, appJS, "showRemoteJoinKeys(playerAccess = [])")
+	for _, requirement := range []string{
+		`access?.control === "remote"`,
+		`access.joinKey`,
+		`this.remoteJoinKeysOpen = this.remoteJoinKeys.length > 0`,
+	} {
+		if !strings.Contains(showKeys, requirement) {
+			t.Errorf("remote join-key display must include %q; source:\n%s", requirement, showKeys)
+		}
+	}
+	if strings.Contains(showKeys, "location") || strings.Contains(showKeys, "URL") {
+		t.Errorf("remote join keys must not be written to a URL; source:\n%s", showKeys)
+	}
+
+	copyKey := appMethodSource(t, appJS, "async copyRemoteJoinKey(access)")
+	for _, requirement := range []string{
+		`navigator.clipboard.writeText(access.joinKey)`,
+		`"Copied."`,
+		`"Copy failed. Select and copy the key manually."`,
+	} {
+		if !strings.Contains(copyKey, requirement) {
+			t.Errorf("join-key copy feedback must include %q; source:\n%s", requirement, copyKey)
+		}
+	}
+}
+
+func TestBrowserJoinAndSeatControlUIWiring(t *testing.T) {
+	root := repoRoot(t)
+	indexHTML := mustReadFile(t, filepath.Join(root, "web/templates/index.html"))
+	for _, binding := range []string{
+		`@click="openJoinGame()"`,
+		`x-show="joinGameOpen"`,
+		`role="dialog"`,
+		`aria-modal="true"`,
+		`aria-labelledby="join-game-title"`,
+		`x-model="joinCredential"`,
+		`@submit.prevent="submitJoinGame()"`,
+		`x-show="joinGameLoading"`,
+		`x-show="joinGameError"`,
+		`role="alert"`,
+		`pendingChoice() && canControlPlayer(`,
+		`pendingCombatChoice() && canControlPlayer(`,
+		`x-show="game && !isSetupPhase() && canControlCurrentTurn()"`,
+		`x-show="isSetupPhase() && canControlCurrentTurn()"`,
+		`x-show="canControlCurrentTurn()" @click="confirmPlacement()"`,
+	} {
+		if !strings.Contains(indexHTML, binding) {
+			t.Errorf("browser join and seat-control UI is missing binding %q", binding)
+		}
+	}
+
+	appJS := mustReadFile(t, filepath.Join(root, "web/static/app.js"))
+	submitJoin := appMethodSource(t, appJS, "async submitJoinGame()")
+	for _, requirement := range []string{
+		`credential.startsWith("join_")`,
+		`credential.startsWith("mws_")`,
+		`"/api/games/join"`,
+		`"/api/games/session"`,
+		`crypto.getRandomValues(bytes)`,
+		`const pendingJoin = this.pendingJoin(credential)`,
+		`this.persistPendingJoin(credential, this.joinRedemptionKey)`,
+		`if (isJoinKey && !this.persistPendingJoin(credential, this.joinRedemptionKey))`,
+		`if (isJoinKey && tokenPersisted) this.clearPendingJoin(credential)`,
+		`body: JSON.stringify({ joinKey: credential, redemptionKey: this.joinRedemptionKey })`,
+		"Authorization: `Bearer ${credential}`",
+		`const token = isAccessToken ? credential : response.accessToken`,
+		`this.persistPlayerAccessToken(response.game.id, response.playerId, token)`,
+		`await this.setGameFromResponse(response`,
+		`this.joinGameOpen = false`,
+	} {
+		if !strings.Contains(submitJoin, requirement) {
+			t.Errorf("join/session submission must include %q; source:\n%s", requirement, submitJoin)
+		}
+	}
+	pendingJoins := appMethodSource(t, appJS, "pendingJoins()")
+	for _, requirement := range []string{`sessionStorage.getItem`, `Array.isArray(stored)`, `pending.joinKey.startsWith("join_")`, `/^redeem_[a-f0-9]{64}$/`} {
+		if !strings.Contains(pendingJoins, requirement) {
+			t.Errorf("pending join recovery must include %q; source:\n%s", requirement, pendingJoins)
+		}
+	}
+	persistPendingJoin := appMethodSource(t, appJS, "persistPendingJoin(joinKey, redemptionKey)")
+	if !strings.Contains(persistPendingJoin, "entry.joinKey === joinKey && entry.redemptionKey === redemptionKey") ||
+		!strings.Contains(persistPendingJoin, "entry.joinKey !== joinKey") || !strings.Contains(persistPendingJoin, "pending.push({ joinKey, redemptionKey })") ||
+		!strings.Contains(persistPendingJoin, "sessionStorage.setItem") || !strings.Contains(persistPendingJoin, "JSON.stringify(pending)") {
+		t.Errorf("pending join persistence must retain both retry secrets; source:\n%s", persistPendingJoin)
+	}
+	clearPendingJoin := appMethodSource(t, appJS, "clearPendingJoin(joinKey)")
+	if !strings.Contains(clearPendingJoin, "entry.joinKey !== joinKey") || !strings.Contains(clearPendingJoin, "JSON.stringify(pending)") {
+		t.Errorf("successful join cleanup must preserve unresolved join pairs; source:\n%s", clearPendingJoin)
+	}
+	openJoin := appMethodSource(t, appJS, "openJoinGame()")
+	if !strings.Contains(openJoin, "const pendingJoin = this.pendingJoin()") || !strings.Contains(openJoin, "this.joinCredential = pendingJoin.joinKey") {
+		t.Errorf("join dialog must restore a pending retry after close or reload; source:\n%s", openJoin)
+	}
+	if strings.Contains(submitJoin, "location") || strings.Contains(submitJoin, "URLSearchParams") {
+		t.Errorf("credentials must never be written to a URL; source:\n%s", submitJoin)
+	}
+
+	persistToken := appMethodSource(t, appJS, "persistPlayerAccessToken(gameId, playerId, accessToken)")
+	for _, requirement := range []string{
+		`this.playerAccessStorageKey(gameId, playerId)`,
+		`this.playerAccessTokens`,
+		`localStorage.setItem(key, accessToken)`,
+	} {
+		if !strings.Contains(persistToken, requirement) {
+			t.Errorf("joined seat token persistence must include %q; source:\n%s", requirement, persistToken)
+		}
+	}
+
+	playerToken := appMethodSource(t, appJS, "playerAccessToken(gameId, playerId)")
+	if !strings.Contains(playerToken, `localStorage.getItem(key)`) {
+		t.Errorf("seat scoping must restore persisted tokens on reload; source:\n%s", playerToken)
+	}
+
+	setGameFromResponse := appMethodSource(t, appJS, "async setGameFromResponse(response, options = {})")
+	for _, requirement := range []string{
+		`Object.prototype.hasOwnProperty.call(response, "accessRequired")`,
+		`this.gameAccessRequired = Boolean(response.accessRequired)`,
+		`response.game.id !== this.game?.id`,
+	} {
+		if !strings.Contains(setGameFromResponse, requirement) {
+			t.Errorf("response accessRequired handling must include %q; source:\n%s", requirement, setGameFromResponse)
+		}
+	}
+
+	canControlPlayer := appMethodSource(t, appJS, "canControlPlayer(playerId)")
+	for _, requirement := range []string{
+		`if (!this.gameAccessRequired) return true`,
+		`this.playerAccessToken(this.game.id, playerId)`,
+	} {
+		if !strings.Contains(canControlPlayer, requirement) {
+			t.Errorf("player control derivation must include %q; source:\n%s", requirement, canControlPlayer)
+		}
+	}
+
+	for signature, guard := range map[string]string{
+		"async confirmPlacement()":                                `this.canControlPlayer(unit.playerId)`,
+		"async resolveChoice(option)":                             `this.canControlPlayer(playerId)`,
+		"async resolveCombatChoice(combatChoice, distanceMm = 0)": `this.canControlPlayer(choice.winningPlayerId)`,
+		"canActivate()":                                           `this.canControlPlayer(this.game.activePlayer)`,
+		"canAct()":                                                `this.canControlPlayer(this.game.currentActivation.playerId)`,
+		"legalActionSummaries()":                                  `this.canControlCurrentTurn()`,
+		"async arenaClicked(event)":                               `this.canControlCurrentTurn()`,
+		"renderOverlays()":                                        `this.canControlCurrentTurn()`,
+	} {
+		source := appMethodSource(t, appJS, signature)
+		if !strings.Contains(source, guard) {
+			t.Errorf("%s must guard opponent commands with %q; source:\n%s", signature, guard, source)
+		}
+	}
+}
+
 func TestSpecialRuleUIBehaviorOrdering(t *testing.T) {
 	root := repoRoot(t)
 	appJS := mustReadFile(t, filepath.Join(root, "web/static/app.js"))
 
 	attachmentKind := appMethodSource(t, appJS, "attachmentKind(line)")
-	command := strings.Index(attachmentKind, `return "Command"`)
+	commander := strings.Index(attachmentKind, `return "Commander"`)
 	champion := strings.Index(attachmentKind, `return "Champion"`)
-	if command < 0 || champion < 0 || command > champion {
-		t.Errorf("attachmentKind must give Command precedence over Champion; source:\n%s", attachmentKind)
+	if commander < 0 || champion < 0 || commander > champion {
+		t.Errorf("attachmentKind must give Commander precedence over Champion; source:\n%s", attachmentKind)
 	}
 
 	setGameFromResponse := appMethodSource(t, appJS, "async setGameFromResponse(response, options = {})")
@@ -108,6 +396,179 @@ func TestSpecialRuleUIBehaviorOrdering(t *testing.T) {
 	targetOptions := appMethodSource(t, appJS, "actionTargetOptions(type)")
 	if !strings.Contains(targetOptions, `["shoot", "fire_breath"].includes(type)`) {
 		t.Errorf("actionTargetOptions must normalize indirect modes for shooting and Fire Breath; source:\n%s", targetOptions)
+	}
+}
+
+func TestOfficerAssignmentUIBehavior(t *testing.T) {
+	root := repoRoot(t)
+	appJS := mustReadFile(t, filepath.Join(root, "web/static/app.js"))
+	for _, signature := range []string{"async selectTemplate(id)", "async selectArmy(id)"} {
+		source := appMethodSource(t, appJS, signature)
+		if !strings.Contains(source, "const generation = ++this.selectionGeneration") || !strings.Contains(source, "generation === this.selectionGeneration") {
+			t.Errorf("%s must supersede stale selection responses; source:\n%s", signature, source)
+		}
+	}
+
+	eligibleParents := appMethodSource(t, appJS, "attachmentParentOptions(line)")
+	for _, requirement := range []string{
+		"candidate.attachedToUnitId",
+		"this.attachmentKind(candidate)",
+		"officer.attachedToUnitId === candidate.id",
+		"Number(candidate.miniCount || 0) + 1 > maxFigures",
+	} {
+		if !strings.Contains(eligibleParents, requirement) {
+			t.Errorf("attachmentParentOptions must reject ineligible parent lines using %q; source:\n%s", requirement, eligibleParents)
+		}
+	}
+
+	join := appMethodSource(t, appJS, "async joinUnit(line, parent)")
+	if !strings.Contains(join, "if (this.officerAssignmentPending) return") || !strings.Contains(join, "await this.assignOfficer(line, parent.id") {
+		t.Errorf("joinUnit must serialize officer assignment and persist through the authoritative helper; source:\n%s", join)
+	}
+
+	leave := appMethodSource(t, appJS, "async leaveUnit(line)")
+	if !strings.Contains(leave, "if (this.officerAssignmentPending) return") || !strings.Contains(leave, "await this.assignOfficer(line, null") {
+		t.Errorf("leaveUnit must serialize officer assignment and persist through the authoritative helper; source:\n%s", leave)
+	}
+	assign := appMethodSource(t, appJS, "async assignOfficer(line, attachedToUnitId, confirmation)")
+	if !strings.Contains(assign, "this.officerAssignmentPending = true") || !strings.Contains(assign, "miniCount: 1") || !strings.Contains(assign, "this.officerAssignmentPending = false") ||
+		!strings.Contains(assign, "this.applySelectedResponse(response, context)") || !strings.Contains(assign, "this.selectedContextIsCurrent(context)") {
+		t.Errorf("assignOfficer must hold the assignment lock through the authoritative response; source:\n%s", assign)
+	}
+	for _, signature := range []string{
+		"async saveSelectedMeta()",
+		"async addUnit(unit)",
+		"async saveLine(line, confirmation = \"\")",
+		"async removeLine(line)",
+	} {
+		source := appMethodSource(t, appJS, signature)
+		if !strings.Contains(source, "this.selectedContext()") || !strings.Contains(source, "this.applySelectedResponse(response, context)") {
+			t.Errorf("%s must reject stale roster mutation responses; source:\n%s", signature, source)
+		}
+	}
+
+	armiesHTML := mustReadFile(t, filepath.Join(root, "web/templates/armies.html"))
+	if strings.Contains(armiesHTML, `x-for="line in group.lines"`) {
+		t.Fatal("roster lines must not use a nested x-for scope because its handlers can resolve the parent line for an officer card")
+	}
+	parentCard := strings.Index(armiesHTML, `:id="`+"`roster-line-${group.parent.id}`"+`"`)
+	officerCard := strings.Index(armiesHTML, `:id="`+"`roster-line-${group.officer.id}`"+`"`)
+	if parentCard < 0 || officerCard < parentCard {
+		t.Errorf("roster markup must render the explicit parent card before the explicit officer card")
+	}
+	for _, binding := range []string{
+		`@click="leaveUnit(group.officer)"`,
+		`:disabled="officerAssignmentPending"`,
+		`@change="saveLine(group.officer)"`,
+		`@click="removeLine(group.officer)"`,
+		`x-model.number="group.officer.miniCount"`,
+	} {
+		if !strings.Contains(armiesHTML, binding) {
+			t.Errorf("officer card is missing deterministic officer binding %q", binding)
+		}
+	}
+}
+
+func TestLiveGameSSELifecycle(t *testing.T) {
+	appJS := mustReadFile(t, filepath.Join(repoRoot(t), "web/static/app.js"))
+	start := appMethodSource(t, appJS, "startGameEvents()")
+	for _, requirement := range []string{
+		"new EventSource",
+		`source.addEventListener("state"`,
+		"notification.stateVersion",
+		"this.refreshGameFromEvents(gameId, generation)",
+		"generation !== this.gameEventGeneration",
+	} {
+		if !strings.Contains(start, requirement) {
+			t.Errorf("startGameEvents is missing %q; source:\n%s", requirement, start)
+		}
+	}
+	refresh := appMethodSource(t, appJS, "async refreshGameFromEvents(gameId, generation)")
+	for _, requirement := range []string{
+		"await this.setGameFromResponse(response)",
+		"await this.waitForGameEventRetry",
+		"generation !== this.gameEventGeneration || this.game?.id !== gameId",
+		"this.startGameEvents()",
+	} {
+		if !strings.Contains(refresh, requirement) {
+			t.Errorf("refreshGameFromEvents is missing %q; source:\n%s", requirement, refresh)
+		}
+	}
+	closeEvents := appMethodSource(t, appJS, "closeGameEvents()")
+	if !strings.Contains(closeEvents, "gameEventSource?.close()") {
+		t.Errorf("closeGameEvents must close the active stream; source:\n%s", closeEvents)
+	}
+	setGame := appMethodSource(t, appJS, "async setGameFromResponse(response, options = {})")
+	if !strings.Contains(setGame, "if (this.isReadOnlyGame()) this.closeGameEvents()") || !strings.Contains(setGame, "else this.startGameEvents()") {
+		t.Errorf("setGameFromResponse must bind the SSE lifecycle to live state; source:\n%s", setGame)
+	}
+}
+
+func TestBrowserRewindSuppliesAdministratorToken(t *testing.T) {
+	appJS := mustReadFile(t, filepath.Join(repoRoot(t), "web/static/app.js"))
+	rewind := appMethodSource(t, appJS, "async rewind(actionIndex)")
+	for _, requirement := range []string{
+		`window.prompt("Enter the administrator token printed by the server.")`,
+		"Authorization: `Bearer ${this.adminToken}`",
+		`this.adminToken = ""`,
+	} {
+		if !strings.Contains(rewind, requirement) {
+			t.Errorf("rewind is missing %q; source:\n%s", requirement, rewind)
+		}
+	}
+}
+
+func TestAssignedOfficerGamePresentation(t *testing.T) {
+	root := repoRoot(t)
+	appJS := mustReadFile(t, filepath.Join(root, "web/static/app.js"))
+
+	elected := appMethodSource(t, appJS, "electedAttachedOfficer(unit)")
+	for _, requirement := range []string{"mini.isAttachment", "mini.isOfficer", "mini.removed", "mini.isTemporaryOfficer", "role.commander || role.champion"} {
+		if !strings.Contains(elected, requirement) {
+			t.Errorf("electedAttachedOfficer must require %q; source:\n%s", requirement, elected)
+		}
+	}
+
+	effective := appMethodSource(t, appJS, "effectiveActivationNumber(unit)")
+	officerActivation := strings.Index(effective, "officer?.stats?.a")
+	baseActivation := strings.Index(effective, "unit?.activationNumber")
+	if officerActivation < 0 || baseActivation < officerActivation {
+		t.Errorf("effective activation must prefer the assigned officer and then fall back to the base unit; source:\n%s", effective)
+	}
+
+	marker := appMethodSource(t, appJS, "miniOfficerMarker(unit, mini)")
+	commander := strings.Index(marker, `return "C"`)
+	champion := strings.Index(marker, `return "H"`)
+	ordinary := strings.Index(marker, `return "O"`)
+	if commander < 0 || champion < commander || ordinary < champion {
+		t.Errorf("SVG marker precedence must be Commander, Champion, then ordinary officer; source:\n%s", marker)
+	}
+
+	indexHTML := mustReadFile(t, filepath.Join(root, "web/templates/index.html"))
+	for _, label := range []string{"Assigned Officer", "Race / Nation", "Equipment"} {
+		if !strings.Contains(indexHTML, label) {
+			t.Errorf("assigned officer statblock is missing %q", label)
+		}
+	}
+	if strings.Contains(indexHTML, `class="mini-profiles"`) {
+		t.Error("compact mini profiles must be replaced by the assigned officer statblock")
+	}
+}
+
+func TestHistoryUsesActionSummaries(t *testing.T) {
+	root := repoRoot(t)
+	appJS := mustReadFile(t, filepath.Join(root, "web/static/app.js"))
+	detail := appMethodSource(t, appJS, "actionHistoryDetail(action)")
+	if !strings.Contains(detail, "action.messages") {
+		t.Errorf("history details must use the action's user-facing messages; source:\n%s", detail)
+	}
+	if strings.Contains(detail, "JSON.stringify") {
+		t.Errorf("history details must not expose raw result JSON; source:\n%s", detail)
+	}
+
+	indexHTML := mustReadFile(t, filepath.Join(root, "web/templates/index.html"))
+	if !strings.Contains(indexHTML, `actionHistoryTitle(action)`) || !strings.Contains(indexHTML, `class="history-summary"`) {
+		t.Errorf("history entries must render a human-readable title and summary")
 	}
 }
 

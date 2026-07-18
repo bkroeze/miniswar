@@ -2,7 +2,7 @@
 
 ## Summary
 
-Miniswar is a Go web app with SQLite-backed game state, JSON APIs for all game actions, army and roster management, reusable battlemaps, and an SVG arena UI driven by Alpine.js. The current app supports catalog-backed armies, character attachments, templates, multi-unit setup, activation rolls, alternating activations, movement, shooting and implemented special-ability actions, move-into-combat resolution, morale, pushback and rules choices, action history, rewind, and URL-addressable game steps.
+Miniswar is a Go web app with SQLite-backed game state, JSON APIs for all game actions, army and roster management, reusable battlemaps, and an SVG arena UI driven by Alpine.js. The current app supports catalog-backed armies, character attachments, templates, local and remote-controlled seats, multi-unit setup, activation rolls, alternating activations, movement, shooting and implemented special-ability actions, move-into-combat resolution, morale, pushback and rules choices, action history, rewind, and URL-addressable game steps.
 
 ## Key Changes
 
@@ -15,9 +15,10 @@ Miniswar is a Go web app with SQLite-backed game state, JSON APIs for all game a
 - The store imports `data/units.json`, including each unit's nation and race, into `catalog_units` and `catalog_unit_terrains` when it opens. Missing races default to the unit's nation.
 - The arena is rendered entirely in SVG using millimeter coordinates. Minis are rectangles sized by base dimensions, with unit/player color, facing indicator, mini key, officer marking, status styling, engagement styling, and contextual unit-adjacent controls.
 - During play, the browser uses a top gameplay banner plus SVG controls near the active unit instead of a right-side action form. The active unit's move control opens clickable forward and backward movement bars, and eligible shooting units can open server-provided clickable target crosses. Feedback and rewindable action history live in the left bar with unit details, and the URL tracks the current game and action step.
+- Current and historical game-state responses include a monotonic `stateVersion`, a normalized machine-actionable `decision`, and complete legal action options with submit-ready request bodies and parameter constraints. Agents can preview deterministic actions without persistence and use SSE notifications to wait for state changes without the browser.
 - Battlemaps are saved in SQLite with dimensions and rectangular terrain zones. The browser includes a battlemap editor, and active games copy the chosen map definition so later library edits do not mutate saved or rewindable game state.
 - Setup can use saved army rosters for either player, or fall back to manual units when no roster is selected.
-- Unit layout uses stable mini keys like `p1-u1-m01`; the officer defaults to one of the center positions in the front rank. A roster or template can attach a single Champion or Command (X) character to a parent unit, subject to race, nesting, and maximum-size rules; the highest-points attached commander, or otherwise champion, becomes its officer.
+- Unit layout uses stable mini keys like `p1-u1-m01`; the officer defaults to one of the center positions in the front rank. A roster or template can attach a single Champion or Command (X) character to a parent unit, subject to race, nesting, and maximum-size rules; the attached character becomes its officer.
 
 ## Public Interfaces
 
@@ -55,17 +56,7 @@ Miniswar is a Go web app with SQLite-backed game state, JSON APIs for all game a
   - `GET /api/battlemaps/{id}` returns one battlemap.
   - `PATCH /api/battlemaps/{id}` updates custom battlemap name, dimensions, and terrain.
   - `DELETE /api/battlemaps/{id}` deletes custom battlemaps. Built-in starter maps are protected from update and delete.
-- Game API:
-  - `POST /api/games` creates a game. The request can provide `player1Units` and `player2Units`, legacy `player1` and `player2`, or `player1ArmyId` and `player2ArmyId` to load roster units. Manual units use `baseWidthMm`, `baseDepthMm`, `count`, optional `name`, optional catalog/army identity fields, optional `stats`, optional `special`, optional `equipment`, and optional health fields.
-  - `GET /api/games` lists saved games.
-  - `GET /api/games/{id}` returns full game state.
-  - `GET /api/games/{id}/steps/{step}` returns the game state at an action-history step. Step `0` is the initial saved setup state, the current step is writable, and earlier historical steps include `readOnly: true`.
-  - `POST /api/games/{id}/placements` places the next setup unit from `{ "playerId": number, "unitId": string, "x": number, "y": number, "facingDeg": number }`.
-  - `POST /api/games/{id}/activate` activates a unit from `{ "playerId": number, "unitId": string }`, rolls the unit's current activation dice, records success/failure, may resolve engagement combat, and returns available actions with structured details when targeting or a choice is available.
-  - `POST /api/games/{id}/actions` applies `move`, `pivot`, `about_face`, `shoot`, `discorporate`, `fire_breath`, `poisonous_breath`, `resolve_choice`, `skip`, or `combat_pushback` from an action request with `playerId`, `unitId`, `type`, and type-specific fields such as `direction`, `distanceMm`, `facingDeg`, `anchorKey`, `targetUnitId`, `choice`, `x`, `y`, `useIndirect`, or `combatChoice`; `pushback_150` requires `distanceMm` greater than `0` and no more than `150`.
-  - `GET /api/games/{id}/actions` returns action history with machine-readable results.
-  - `POST /api/games/{id}/rewind` rewinds to `{ "actionIndex": number }` and deletes later snapshots. Missing snapshots return `400` with `game snapshot not found`.
-- Game mutation and step responses use `APIResponse` where practical: `ok`, `game`, `action`, `roll`, `legalActions`, `legalActionDetails`, `readOnly`, `messages`, and `errors`.
+- Game API: `GET /api/openapi.yaml` serves the authoritative OpenAPI 3.1 contract for game creation, remote-seat access, inspection, version-checked play, deterministic previews, SSE notifications, history, and administrator-authenticated rewind. The source document is `web/static/openapi.yaml`.
 - Army and catalog responses use the same `ok`, domain object, and `messages` pattern.
 - `battlemapId` defaults to a saved starter map. Game creation resolves the ID through the battlemap store, copies the map definition into the game, and rejects unknown IDs.
 - Adding template or roster units with `miniCount` omitted or `0` uses one full rank for that base size, and counts above the base maximum are clamped. Roster `currentHealth` is clamped between `0` and the unit's max health.
@@ -116,7 +107,8 @@ Miniswar is a Go web app with SQLite-backed game state, JSON APIs for all game a
 - Unit tests for combat alignment, Champion and Shielding dice, Wild Charge choices, target numbers, hit allocation, officer casualties and promotion, morale, broken cascades, pushback/withdraw/decline, and win completion.
 - Store tests for catalog import including race defaults, filters, template CRUD, roster CRUD, character-attachment validation and conversion, battlemap CRUD, validation, army-to-game setup conversion, filesystem parent directory creation, and idempotent reopen behavior that preserves user-created rows.
 - Version tests for base/default-branch display, branch suffix derivation, and branch-name sanitization.
-- HTTP tests for catalog endpoints, army and attachment endpoints, battlemap endpoints, valid and invalid game creation, copied game battlemaps, place units, activate, apply actions including shooting, special and choice actions, pivot, about-face, and combat pushback, list actions, persistence, rewind including invalid rewind requests, full multi-unit round progression, read-only historical step lookup, and the landing footer version/copyright text.
+- HTTP tests for catalog endpoints, army endpoints, battlemap endpoints, valid and invalid game creation, copied game battlemaps, place units, activate, apply actions including shooting, pivot, about-face, and combat pushback, list actions, persistence, rewind including invalid rewind requests, full multi-unit round progression, read-only historical step lookup, and the landing footer version/copyright text.
+- HTTP-only agent-flow tests create, place, activate, preview, reject stale actions, and complete a game using only returned decision options. SSE tests cover immediate state, `Last-Event-ID` wake-up, framing, and disconnect cleanup; store tests guard atomic compare-and-swap persistence.
 - UI wiring tests ensure Alpine template event handlers reference methods implemented by `web/static/app.js`.
 - Manual browser check: manage templates/rosters/battlemaps and character attachments, create a game from rosters, place units, zoom/pan/fit the SVG arena, activate with the unit-adjacent `+`, open the move control and click forward/backward movement bars, use shoot and special-action controls and resolve prompted choices when eligible, reload the saved game, pivot/about-face from battlemap clicks, skip with `~`, enter combat, resolve combat choices and partial/full pushback distances, rewind across staged choices, open saved and historical game-step URLs, and verify SVG updates, banner text, left-bar history, URL tracking, read-only historical state, landing footer, and action feedback.
 

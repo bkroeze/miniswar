@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"log"
 	"net/http"
 	"path/filepath"
 	"runtime"
@@ -21,25 +22,46 @@ import (
 type Server struct {
 	store          *store.Store
 	engine         *game.Engine
+	events         *gameEventHub
 	indexTmpl      *template.Template
 	armiesTmpl     *template.Template
 	battlemapsTmpl *template.Template
 	startedAt      time.Time
+	adminToken     string
+	adminTokenHash string
 }
 
 type indexPageData struct {
-	Version string
+	Version      string
+	AssetVersion string
 }
 
 func New(store *store.Store, engine *game.Engine) *Server {
+	adminToken, err := randomCredential("mwa_")
+	if err != nil {
+		panic(err)
+	}
+	log.Printf("miniswar admin token: %s", adminToken)
 	return &Server{
 		store:          store,
 		engine:         engine,
+		events:         newGameEventHub(),
 		indexTmpl:      template.Must(template.ParseFiles(projectPath("web/templates/index.html"))),
 		armiesTmpl:     template.Must(template.ParseFiles(projectPath("web/templates/armies.html"))),
 		battlemapsTmpl: template.Must(template.ParseFiles(projectPath("web/templates/battlemaps.html"))),
 		startedAt:      time.Now(),
+		adminToken:     adminToken,
+		adminTokenHash: hashCredential(adminToken),
 	}
+}
+
+type serverHandler struct {
+	http.Handler
+	adminToken string
+}
+
+func (h serverHandler) AdminToken() string {
+	return h.adminToken
 }
 
 func (s *Server) Routes() http.Handler {
@@ -51,6 +73,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /armies", s.armiesPage)
 	mux.HandleFunc("GET /battlemaps", s.battlemapsPage)
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.Dir("web/static"))))
+	mux.HandleFunc("GET /api/openapi.yaml", s.openAPI)
 	mux.HandleFunc("GET /api/catalog/units", s.catalogUnits)
 	mux.HandleFunc("GET /api/catalog/filters", s.catalogFilters)
 	mux.HandleFunc("GET /api/battlemaps", s.listBattlemaps)
@@ -60,7 +83,9 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("DELETE /api/battlemaps/{id}", s.deleteBattlemap)
 	mux.HandleFunc("GET /api/army-templates", s.listArmyTemplates)
 	mux.HandleFunc("POST /api/army-templates", s.createArmyTemplate)
+	mux.HandleFunc("POST /api/army-templates/import", s.importArmyTemplate)
 	mux.HandleFunc("GET /api/army-templates/{id}", s.getArmyTemplate)
+	mux.HandleFunc("GET /api/army-templates/{id}/export", s.exportArmyTemplate)
 	mux.HandleFunc("PATCH /api/army-templates/{id}", s.updateArmyTemplate)
 	mux.HandleFunc("POST /api/army-templates/{id}/units", s.addTemplateUnit)
 	mux.HandleFunc("PATCH /api/army-templates/{id}/units/{unitID}", s.updateTemplateUnit)
@@ -74,15 +99,19 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("PATCH /api/armies/{id}/units/{unitID}", s.updateArmyUnit)
 	mux.HandleFunc("DELETE /api/armies/{id}/units/{unitID}", s.deleteArmyUnit)
 	mux.HandleFunc("POST /api/games", s.createGame)
+	mux.HandleFunc("POST /api/games/join", s.joinGame)
+	mux.HandleFunc("GET /api/games/session", s.gameSession)
 	mux.HandleFunc("GET /api/games", s.listGames)
 	mux.HandleFunc("GET /api/games/{id}", s.getGame)
 	mux.HandleFunc("GET /api/games/{id}/steps/{step}", s.getGameStep)
 	mux.HandleFunc("POST /api/games/{id}/placements", s.placeUnit)
 	mux.HandleFunc("POST /api/games/{id}/activate", s.activate)
 	mux.HandleFunc("POST /api/games/{id}/actions", s.action)
+	mux.HandleFunc("POST /api/games/{id}/preview", s.preview)
 	mux.HandleFunc("GET /api/games/{id}/actions", s.actions)
 	mux.HandleFunc("POST /api/games/{id}/rewind", s.rewind)
-	return mux
+	mux.HandleFunc("GET /api/games/{id}/events", s.gameEvents)
+	return serverHandler{Handler: mux, adminToken: s.adminToken}
 }
 
 func (s *Server) healthcheck(w http.ResponseWriter, r *http.Request) {
@@ -97,7 +126,11 @@ func (s *Server) healthcheck(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = s.indexTmpl.Execute(w, indexPageData{Version: version.Display()})
+	w.Header().Set("Cache-Control", "no-store")
+	_ = s.indexTmpl.Execute(w, indexPageData{
+		Version:      version.Display(),
+		AssetVersion: strconv.FormatInt(s.startedAt.UnixNano(), 10),
+	})
 }
 
 func (s *Server) armiesPage(w http.ResponseWriter, r *http.Request) {
@@ -108,275 +141,6 @@ func (s *Server) armiesPage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) battlemapsPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = s.battlemapsTmpl.Execute(w, nil)
-}
-
-func (s *Server) createGame(w http.ResponseWriter, r *http.Request) {
-	var req game.Setup
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	if req.Player1ArmyID != "" {
-		units, ok := s.gameArmyUnitSetups(w, req.Player1ArmyID, 1)
-		if !ok {
-			return
-		}
-		req.Player1Units = units
-	}
-	if req.Player2ArmyID != "" {
-		units, ok := s.gameArmyUnitSetups(w, req.Player2ArmyID, 2)
-		if !ok {
-			return
-		}
-		req.Player2Units = units
-	}
-	battlemapID := req.BattlemapID
-	if battlemapID == "" && req.Battlemap.ID == "" {
-		battlemapID = "old_road"
-	}
-	if req.Battlemap.ID == "" {
-		battlemap, err := s.store.GetBattlemap(battlemapID)
-		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				writeErrorMessage(w, http.StatusBadRequest, missingResource("battlemap", battlemapID))
-				return
-			}
-			writeError(w, http.StatusBadRequest, err)
-			return
-		}
-		req.Battlemap = battlemap
-		req.BattlemapID = battlemap.ID
-	}
-	g, err := s.engine.NewGame(req)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	snap, err := game.Snapshot(g)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	if err := s.store.SaveGame(g); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	if err := s.store.SaveSnapshot(g.ID, -1, snap); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, gameResponse(g, nil, nil, []string{"Game created."}))
-}
-
-func (s *Server) gameArmyUnitSetups(w http.ResponseWriter, armyID string, playerID int) ([]game.UnitSetup, bool) {
-	units, err := s.store.ArmyUnitSetups(armyID, playerID)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			writeErrorMessage(w, http.StatusBadRequest, missingResource("army", armyID))
-			return nil, false
-		}
-		writeError(w, http.StatusBadRequest, err)
-		return nil, false
-	}
-	if len(units) == 0 {
-		writeErrorMessage(w, http.StatusBadRequest, emptyArmyResource(armyID))
-		return nil, false
-	}
-	return units, true
-}
-
-func (s *Server) listGames(w http.ResponseWriter, r *http.Request) {
-	games, err := s.store.ListGames()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, game.APIResponse{OK: true, Games: games, Messages: []string{}})
-}
-
-func (s *Server) getGame(w http.ResponseWriter, r *http.Request) {
-	g, err := s.store.GetGame(r.PathValue("id"))
-	if err != nil {
-		status := http.StatusInternalServerError
-		if errors.Is(err, sql.ErrNoRows) {
-			status = http.StatusNotFound
-		}
-		writeError(w, status, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, gameResponse(g, nil, nil, nil))
-}
-
-func (s *Server) getGameStep(w http.ResponseWriter, r *http.Request) {
-	step, err := strconv.Atoi(r.PathValue("step"))
-	if err != nil || step < 0 {
-		writeErrorMessage(w, http.StatusBadRequest, "step must be a non-negative integer")
-		return
-	}
-	g, err := s.store.GetGame(r.PathValue("id"))
-	if err != nil {
-		status := http.StatusInternalServerError
-		if errors.Is(err, sql.ErrNoRows) {
-			status = http.StatusNotFound
-		}
-		writeError(w, status, err)
-		return
-	}
-	currentStep := len(g.ActionHistory)
-	switch {
-	case step == currentStep:
-		writeJSON(w, http.StatusOK, gameResponse(g, nil, nil, nil))
-		return
-	case step > currentStep:
-		writeErrorMessage(w, http.StatusNotFound, "game step "+strconv.Itoa(step)+" not found")
-		return
-	}
-	snapshotIndex := step
-	if step == 0 {
-		snapshotIndex = -1
-	}
-	state, err := s.store.Snapshot(g.ID, snapshotIndex)
-	if err != nil {
-		status := http.StatusInternalServerError
-		if errors.Is(err, sql.ErrNoRows) {
-			status = http.StatusNotFound
-		}
-		writeError(w, status, err)
-		return
-	}
-	stepGame, err := game.Restore(state)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	stepGame.Snapshots = g.Snapshots
-	response := gameResponse(stepGame, nil, nil, nil)
-	response.ReadOnly = true
-	writeJSON(w, http.StatusOK, response)
-}
-
-func (s *Server) placeUnit(w http.ResponseWriter, r *http.Request) {
-	g, err := s.store.GetGame(r.PathValue("id"))
-	if err != nil {
-		writeError(w, http.StatusNotFound, err)
-		return
-	}
-	before, err := game.Snapshot(g)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	var req game.PlacementRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	rec, err := s.engine.PlaceUnit(g, req)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	if err := s.persistMutation(g, rec.Index, before); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, gameResponse(g, rec, nil, rec.Messages))
-}
-
-func (s *Server) activate(w http.ResponseWriter, r *http.Request) {
-	g, err := s.store.GetGame(r.PathValue("id"))
-	if err != nil {
-		writeError(w, http.StatusNotFound, err)
-		return
-	}
-	before, err := game.Snapshot(g)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	var req game.ActivateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	rec, roll, err := s.engine.Activate(g, req)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	if err := s.persistMutation(g, rec.Index, before); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, gameResponse(g, rec, roll, rec.Messages))
-}
-
-func (s *Server) action(w http.ResponseWriter, r *http.Request) {
-	g, err := s.store.GetGame(r.PathValue("id"))
-	if err != nil {
-		writeError(w, http.StatusNotFound, err)
-		return
-	}
-	before, err := game.Snapshot(g)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	var req game.ActionRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	rec, err := s.engine.ApplyAction(g, req)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	if err := s.persistMutation(g, rec.Index, before); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, gameResponse(g, rec, nil, rec.Messages))
-}
-
-func (s *Server) actions(w http.ResponseWriter, r *http.Request) {
-	g, err := s.store.GetGame(r.PathValue("id"))
-	if err != nil {
-		writeError(w, http.StatusNotFound, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "actions": g.ActionHistory})
-}
-
-func (s *Server) rewind(w http.ResponseWriter, r *http.Request) {
-	var req game.RewindRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	state, err := s.store.Snapshot(r.PathValue("id"), req.ActionIndex)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			writeErrorMessage(w, http.StatusBadRequest, "game snapshot not found")
-			return
-		}
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	g, err := game.Restore(state)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	if err := s.store.SaveGame(g); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	if err := s.store.DeleteSnapshotsAfter(g.ID, req.ActionIndex); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, gameResponse(g, nil, nil, []string{"Game rewound."}))
 }
 
 func (s *Server) catalogUnits(w http.ResponseWriter, r *http.Request) {
@@ -525,6 +289,55 @@ func (s *Server) getArmyTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "template": t, "messages": []string{}})
+}
+
+func (s *Server) exportArmyTemplate(w http.ResponseWriter, r *http.Request) {
+	file, err := s.store.ExportArmyTemplate(r.PathValue("id"))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeErrorMessage(w, http.StatusNotFound, missingResource("army template", r.PathValue("id")))
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, armyTemplateFilename(file.Name)))
+	writeJSON(w, http.StatusOK, file)
+}
+
+func (s *Server) importArmyTemplate(w http.ResponseWriter, r *http.Request) {
+	var file store.ArmyTemplateFile
+	if err := json.NewDecoder(r.Body).Decode(&file); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	template, err := s.store.ImportArmyTemplate(file)
+	if err != nil {
+		if errors.Is(err, store.ErrInvalidArmyTemplateFile) {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "template": template, "messages": []string{"Template imported."}})
+}
+
+func armyTemplateFilename(name string) string {
+	filename := strings.Trim(strings.Map(func(char rune) rune {
+		switch {
+		case char >= 'a' && char <= 'z', char >= 'A' && char <= 'Z', char >= '0' && char <= '9', char == '-', char == '_':
+			return char
+		case char == ' ', char == '.':
+			return '-'
+		default:
+			return -1
+		}
+	}, name), "-_")
+	if filename == "" {
+		filename = "army-template"
+	}
+	return filename + ".json"
 }
 
 func (s *Server) updateArmyTemplate(w http.ResponseWriter, r *http.Request) {
@@ -914,23 +727,60 @@ type fromTemplateRequest struct {
 	Name       string `json:"name"`
 }
 
-func (s *Server) persistMutation(g *game.Game, actionIndex int, before string) error {
-	if err := s.store.SaveSnapshot(g.ID, actionIndex, before); err != nil {
-		return err
-	}
-	return s.store.SaveGame(g)
+func (s *Server) persistMutation(g *game.Game, actionIndex int, before string, expectedStateVersion int64) error {
+	return s.store.SaveMutation(g, actionIndex, before, expectedStateVersion)
 }
 
 func gameResponse(g *game.Game, action *game.ActionRecord, roll []int, messages []string) game.APIResponse {
+	if messages == nil {
+		messages = []string{}
+	}
+	decision := game.AgentDecisionForGame(g)
 	return game.APIResponse{
 		OK:                 true,
 		Game:               g,
 		Action:             action,
 		Roll:               roll,
+		StateVersion:       g.StateVersion,
+		Decision:           &decision,
 		LegalActions:       game.LegalActions(g),
 		LegalActionDetails: game.LegalActionDetails(g),
 		Messages:           messages,
 	}
+}
+
+func requireStateVersion(w http.ResponseWriter, g *game.Game, expected int64) bool {
+	if expected <= 0 {
+		response := gameResponse(g, nil, nil, nil)
+		response.OK = false
+		response.Errors = []string{"expectedStateVersion is required"}
+		writeJSON(w, http.StatusBadRequest, response)
+		return false
+	}
+	if expected != g.StateVersion {
+		response := gameResponse(g, nil, nil, nil)
+		response.OK = false
+		response.Errors = []string{fmt.Sprintf("state version conflict: expected %d, current %d", expected, g.StateVersion)}
+		writeJSON(w, http.StatusConflict, response)
+		return false
+	}
+	return true
+}
+
+func (s *Server) writeMutationError(w http.ResponseWriter, gameID string, err error) {
+	if !errors.Is(err, store.ErrStateConflict) {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	current, loadErr := s.store.GetGame(gameID)
+	if loadErr != nil {
+		writeError(w, http.StatusConflict, err)
+		return
+	}
+	response := gameResponse(current, nil, nil, nil)
+	response.OK = false
+	response.Errors = []string{"state version conflict; reload the returned game state before retrying"}
+	writeJSON(w, http.StatusConflict, response)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

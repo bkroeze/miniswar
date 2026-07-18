@@ -3,9 +3,11 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -27,8 +29,16 @@ func TestIndexIncludesVersionAndCopyright(t *testing.T) {
 	if res.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", res.Code, res.Body.String())
 	}
+	if got := res.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", got)
+	}
 	body := res.Body.String()
-	for _, want := range []string{"Version " + version.Display(), "Copyright (c) 2026 Bruce Kroeze"} {
+	for _, want := range []string{
+		"Version " + version.Display(),
+		"Copyright (c) 2026 Bruce Kroeze",
+		`/static/app.css?v=`,
+		`/static/app.js?v=`,
+	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("index missing %q in body:\n%s", want, body)
 		}
@@ -208,6 +218,31 @@ func TestCreateActivateActionAndRewind(t *testing.T) {
 	rewoundUnit := unitByID(rewound.Game, unit.ID)
 	if rewoundUnit.X != unit.X || rewoundUnit.Y != unit.Y {
 		t.Fatalf("rewind did not restore unit position: got (%v,%v), want (%v,%v)", rewoundUnit.X, rewoundUnit.Y, unit.X, unit.Y)
+	}
+}
+
+func TestRewindRequiresAdministratorToken(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	handler := New(st, game.NewEngine(1)).Routes()
+	created := request(t, handler, http.MethodPost, "/api/games", `{"player1":{"baseWidthMm":25,"baseDepthMm":25,"count":1},"player2":{"baseWidthMm":25,"baseDepthMm":25,"count":1}}`)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create status = %d: %s", created.Code, created.Body.String())
+	}
+	var response game.APIResponse
+	if err := json.Unmarshal(created.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf(`{"expectedStateVersion":%d,"actionIndex":-1}`, response.StateVersion)
+	assertJSONError(t, rawRequest(handler, http.MethodPost, "/api/games/"+response.Game.ID+"/rewind", body), http.StatusUnauthorized, "valid administrator bearer token required")
+	assertJSONError(t, bearerRequest(handler, http.MethodPost, "/api/games/"+response.Game.ID+"/rewind", body, "wrong"), http.StatusUnauthorized, "valid administrator bearer token required")
+	provider := handler.(interface{ AdminToken() string })
+	if got := bearerRequest(handler, http.MethodPost, "/api/games/"+response.Game.ID+"/rewind", body, provider.AdminToken()); got.Code != http.StatusOK {
+		t.Fatalf("authorized rewind status = %d: %s", got.Code, got.Body.String())
 	}
 }
 
@@ -894,6 +929,10 @@ func TestListGamesReturnsSummaries(t *testing.T) {
 	defer st.Close()
 
 	srv := New(st, game.NewEngine(1)).Routes()
+	empty := request(t, srv, http.MethodGet, "/api/games", "")
+	if empty.Code != http.StatusOK || !strings.Contains(empty.Body.String(), `"games":[]`) {
+		t.Fatalf("empty game list = %d %s, want explicit games array", empty.Code, empty.Body.String())
+	}
 	createBody := `{"battlemapId":"forest_wall","player1Units":[{"baseWidthMm":25,"baseDepthMm":25,"count":5}],"player2Units":[{"baseWidthMm":25,"baseDepthMm":25,"count":5}]}`
 	res := request(t, srv, http.MethodPost, "/api/games", createBody)
 	if res.Code != http.StatusCreated {
@@ -1393,6 +1432,116 @@ func TestPatchArmyTemplateMetadataPreservesOmittedFields(t *testing.T) {
 	}
 }
 
+func TestArmyTemplateJSONExportImportRoundTrip(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	parentCatalog := serverCatalogUnitNamed(t, st, "Dwarf", "Dwarf Warrior")
+	championCatalog := serverCatalogUnitNamed(t, st, "Dwarf", "Dwarf Champion")
+	template, err := st.CreateArmyTemplate("Dwarf Patrol", 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template, err = st.AddTemplateUnit(template.ID, parentCatalog.ID, "Iron Guard", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template, err = st.AddTemplateUnit(template.ID, championCatalog.ID, "Thane", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentID := template.Units[0].ID
+	template, err = st.UpdateTemplateUnitAttached(template.ID, template.Units[1].ID, "Thane", 1, &parentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := New(st, game.NewEngine(1)).Routes()
+	res := request(t, srv, http.MethodGet, "/api/army-templates/"+template.ID+"/export", "")
+	if res.Code != http.StatusOK {
+		t.Fatalf("export status %d: %s", res.Code, res.Body.String())
+	}
+	if got := res.Header().Get("Content-Disposition"); got != `attachment; filename="Dwarf-Patrol.json"` {
+		t.Fatalf("Content-Disposition = %q", got)
+	}
+	var exported store.ArmyTemplateFile
+	if err := json.Unmarshal(res.Body.Bytes(), &exported); err != nil {
+		t.Fatal(err)
+	}
+	if exported.Format != store.ArmyTemplateFileFormat || exported.Version != store.ArmyTemplateFileVersion ||
+		exported.Name != template.Name || exported.TargetPoints != template.TargetPoints || len(exported.Units) != 2 {
+		t.Fatalf("exported template = %#v", exported)
+	}
+	if exported.Units[0].Ref != "unit-1" || exported.Units[1].Ref != "unit-2" ||
+		exported.Units[1].AttachedToRef == nil || *exported.Units[1].AttachedToRef != exported.Units[0].Ref {
+		t.Fatalf("exported unit references = %#v", exported.Units)
+	}
+
+	res = request(t, srv, http.MethodPost, "/api/army-templates/import", res.Body.String())
+	if res.Code != http.StatusCreated {
+		t.Fatalf("import status %d: %s", res.Code, res.Body.String())
+	}
+	var importedResponse struct {
+		Template store.ArmyTemplate `json:"template"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &importedResponse); err != nil {
+		t.Fatal(err)
+	}
+	imported := importedResponse.Template
+	if imported.ID == template.ID || imported.Name != template.Name || imported.TargetPoints != template.TargetPoints || len(imported.Units) != 2 {
+		t.Fatalf("imported template = %#v", imported)
+	}
+	if imported.Units[0].DefaultMoniker != "Iron Guard" || imported.Units[1].DefaultMoniker != "Thane" ||
+		imported.Units[1].AttachedToUnitID == nil || *imported.Units[1].AttachedToUnitID != imported.Units[0].ID {
+		t.Fatalf("imported units = %#v", imported.Units)
+	}
+
+	res = request(t, srv, http.MethodGet, "/api/army-templates/"+imported.ID+"/export", "")
+	if res.Code != http.StatusOK {
+		t.Fatalf("re-export status %d: %s", res.Code, res.Body.String())
+	}
+	var reexported store.ArmyTemplateFile
+	if err := json.Unmarshal(res.Body.Bytes(), &reexported); err != nil {
+		t.Fatal(err)
+	}
+	wantJSON, err := json.Marshal(exported)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotJSON, err := json.Marshal(reexported)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotJSON, wantJSON) {
+		t.Fatalf("re-exported JSON = %s, want %s", gotJSON, wantJSON)
+	}
+}
+
+func TestArmyTemplateJSONImportRejectsInvalidFileAtomically(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	srv := New(st, game.NewEngine(1)).Routes()
+	body := `{"format":"miniswar-army-template","version":1,"name":"Broken","targetPoints":100,"units":[{"ref":"unit-1","catalogUnitId":"missing-catalog-unit","defaultMoniker":"Missing","miniCount":1}]}`
+	res := request(t, srv, http.MethodPost, "/api/army-templates/import", body)
+	if res.Code != http.StatusBadRequest || !strings.Contains(res.Body.String(), "missing-catalog-unit") {
+		t.Fatalf("invalid import status %d: %s", res.Code, res.Body.String())
+	}
+	templates, err := st.ListArmyTemplates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(templates) != 0 {
+		t.Fatalf("invalid import persisted templates: %#v", templates)
+	}
+}
+
 func TestPatchArmyMetadataPreservesOmittedFields(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "test.sqlite"))
 	if err != nil {
@@ -1752,6 +1901,34 @@ func TestArmyAPIMissingReferencesReturnClientErrors(t *testing.T) {
 
 func request(t *testing.T, handler http.Handler, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if method == http.MethodPost && len(parts) == 4 && parts[0] == "api" && parts[1] == "games" &&
+		slices.Contains([]string{"placements", "activate", "actions", "rewind", "preview"}, parts[3]) {
+		var payload map[string]any
+		if json.Unmarshal([]byte(body), &payload) == nil {
+			if _, supplied := payload["expectedStateVersion"]; !supplied {
+				current := rawRequest(handler, http.MethodGet, "/api/games/"+parts[2], "")
+				if current.Code == http.StatusOK {
+					var response game.APIResponse
+					if json.Unmarshal(current.Body.Bytes(), &response) == nil {
+						payload["expectedStateVersion"] = response.StateVersion
+						if encoded, err := json.Marshal(payload); err == nil {
+							body = string(encoded)
+						}
+					}
+				}
+			}
+		}
+	}
+	if method == http.MethodPost && len(parts) == 4 && parts[0] == "api" && parts[1] == "games" && parts[3] == "rewind" {
+		if provider, ok := handler.(interface{ AdminToken() string }); ok {
+			return bearerRequest(handler, method, path, body, provider.AdminToken())
+		}
+	}
+	return rawRequest(handler, method, path, body)
+}
+
+func rawRequest(handler http.Handler, method, path, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	res := httptest.NewRecorder()

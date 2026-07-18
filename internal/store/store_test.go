@@ -57,7 +57,7 @@ func TestOpenConfiguresSQLiteBusyTimeout(t *testing.T) {
 }
 
 func TestSQLiteDSNReplacesEnforcedPragmas(t *testing.T) {
-	dsn := sqliteDSN("file:test.sqlite?cache=shared&_pragma=busy_timeout(1)&_pragma=foreign_keys(0)&_pragma=journal_mode(WAL)")
+	dsn := sqliteDSN("file:test.sqlite?cache=shared&_pragma=busy_timeout(1)&_pragma=main.busy_timeout(2)&_pragma=foreign_keys(0)&_pragma=main.foreign_keys(0)&_pragma=main.journal_mode(WAL)")
 	parsed, err := url.Parse(dsn)
 	if err != nil {
 		t.Fatal(err)

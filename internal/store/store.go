@@ -99,6 +99,9 @@ func sqlitePragmaName(pragma string) string {
 	if separator := strings.IndexAny(name, "(="); separator >= 0 {
 		name = name[:separator]
 	}
+	if qualifier := strings.LastIndex(name, "."); qualifier >= 0 {
+		name = name[qualifier+1:]
+	}
 	return strings.ToLower(strings.TrimSpace(name))
 }
 

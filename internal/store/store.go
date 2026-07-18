@@ -246,6 +246,9 @@ func (s *Store) tableHasColumn(table, column string) (bool, error) {
 }
 
 func (s *Store) SaveGame(g *game.Game) error {
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+
 	if g.StateVersion <= 0 {
 		g.StateVersion = 1
 	}
@@ -330,6 +333,9 @@ order by g.updated_at desc`)
 }
 
 func (s *Store) SaveMutation(g *game.Game, actionIndex int, before string, expectedStateVersion int64) error {
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+
 	b, err := json.Marshal(g)
 	if err != nil {
 		return err
@@ -362,6 +368,9 @@ where id = ? and state_version = ?`,
 }
 
 func (s *Store) SaveRewind(g *game.Game, actionIndex int, expectedStateVersion int64) error {
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+
 	b, err := json.Marshal(g)
 	if err != nil {
 		return err
@@ -400,6 +409,9 @@ func projectPath(path string) string {
 }
 
 func (s *Store) SaveSnapshot(gameID string, actionIndex int, state string) error {
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+
 	_, err := s.db.Exec(`
 insert or replace into snapshots(game_id, action_index, state_json, created_at)
 values (?, ?, ?, ?)`, gameID, actionIndex, state, time.Now().UTC().Format(time.RFC3339Nano))
@@ -407,6 +419,9 @@ values (?, ?, ?, ?)`, gameID, actionIndex, state, time.Now().UTC().Format(time.R
 }
 
 func (s *Store) DeleteSnapshotsAfter(gameID string, actionIndex int) error {
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+
 	_, err := s.db.Exec(`delete from snapshots where game_id = ? and action_index > ?`, gameID, actionIndex)
 	return err
 }

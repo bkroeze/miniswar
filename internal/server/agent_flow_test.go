@@ -78,13 +78,13 @@ func TestAgentDecisionFlowCompletesGameWithoutBrowser(t *testing.T) {
 
 	beforePreviewVersion := state.StateVersion
 	beforePreviewRoll := state.Game.RandomRollIndex
-	preview := decodeAgentResponse(t, submitAgentRequest(t, handler, "/api/games/"+state.Game.ID+"/preview", shoot.Request), http.StatusOK)
-	if !preview.Preview || preview.Game.Phase != "complete" {
-		t.Fatalf("shoot preview = %#v", preview)
+	preview := decodeAgentResponse(t, submitAgentRequest(t, handler, "/api/games/"+state.Game.ID+"/preview", shoot.Request), http.StatusBadRequest)
+	if preview.OK || len(preview.Errors) != 1 || preview.Errors[0] != "preview is unavailable for actions with random outcomes" || preview.Game != nil || preview.Action != nil || len(preview.Roll) != 0 {
+		t.Fatalf("random shoot preview leaked an outcome: %#v", preview)
 	}
 	persisted := getAgentState(t, handler, state.Game.ID)
 	if persisted.StateVersion != beforePreviewVersion || persisted.Game.RandomRollIndex != beforePreviewRoll || persisted.Game.Phase == "complete" {
-		t.Fatalf("preview persisted: version=%d rolls=%d phase=%q", persisted.StateVersion, persisted.Game.RandomRollIndex, persisted.Game.Phase)
+		t.Fatalf("rejected preview persisted: version=%d rolls=%d phase=%q", persisted.StateVersion, persisted.Game.RandomRollIndex, persisted.Game.Phase)
 	}
 
 	staleRequest := shoot.Request

@@ -29,6 +29,7 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request) {
 	if !requireStateVersion(w, g, req.ExpectedStateVersion) {
 		return
 	}
+	randomRollIndex := g.RandomRollIndex
 
 	var (
 		record *game.ActionRecord
@@ -55,6 +56,10 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if g.RandomRollIndex != randomRollIndex {
+		writeErrorMessage(w, http.StatusBadRequest, "preview is unavailable for actions with random outcomes")
 		return
 	}
 

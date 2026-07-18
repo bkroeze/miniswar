@@ -171,6 +171,21 @@ func TestGameEventHubRetainsLatestUnreadEvent(t *testing.T) {
 	}
 }
 
+func TestGameEventsDistinguishesMissingGamesFromStoreFailures(t *testing.T) {
+	srv, _ := newEventTestServer(t)
+	missing := rawRequest(srv.Routes(), http.MethodGet, "/api/games/missing/events", "")
+	if missing.Code != http.StatusNotFound {
+		t.Fatalf("missing game status = %d, want 404", missing.Code)
+	}
+	if err := srv.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	failure := rawRequest(srv.Routes(), http.MethodGet, "/api/games/any/events", "")
+	if failure.Code != http.StatusInternalServerError {
+		t.Fatalf("closed store status = %d, want 500", failure.Code)
+	}
+}
+
 type eventStreamRecorder struct {
 	*httptest.ResponseRecorder
 	flushed chan struct{}

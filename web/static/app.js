@@ -1,4 +1,5 @@
 function createMiniswarApp() {
+  let gameEventSource = null;
   return {
     game: null,
     legalActions: [],
@@ -21,6 +22,10 @@ function createMiniswarApp() {
     joinGameError: "",
     displayMode: "landing",
     gameReadOnly: false,
+    gameEventGameId: "",
+    gameEventRefreshPending: false,
+    gameEventTargetVersion: 0,
+    adminToken: "",
     savedGames: [],
     savedGamesLoading: false,
     armies: [],
@@ -134,6 +139,49 @@ function createMiniswarApp() {
 
     enterGameDisplay() {
       this.displayMode = "game";
+    },
+
+    closeGameEvents() {
+      gameEventSource?.close();
+      gameEventSource = null;
+      this.gameEventGameId = "";
+      this.gameEventRefreshPending = false;
+      this.gameEventTargetVersion = 0;
+    },
+
+    startGameEvents() {
+      const gameId = this.game?.id;
+      if (!gameId || this.isReadOnlyGame() || typeof EventSource === "undefined") {
+        this.closeGameEvents();
+        return;
+      }
+      if (gameEventSource && this.gameEventGameId === gameId) return;
+      this.closeGameEvents();
+      const source = new EventSource(`/api/games/${encodeURIComponent(gameId)}/events`);
+      gameEventSource = source;
+      this.gameEventGameId = gameId;
+      source.addEventListener("state", async (event) => {
+        let notification;
+        try {
+          notification = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+        if (this.game?.id !== gameId || Number(notification.stateVersion || 0) <= Number(this.game.stateVersion || 0)) return;
+        this.gameEventTargetVersion = Math.max(this.gameEventTargetVersion, Number(notification.stateVersion || 0));
+        if (this.gameEventRefreshPending) return;
+        this.gameEventRefreshPending = true;
+        try {
+          while (this.game?.id === gameId && this.gameEventTargetVersion > Number(this.game.stateVersion || 0)) {
+            const response = await this.api(`/api/games/${encodeURIComponent(gameId)}`);
+            if (!response.ok || Number(response.stateVersion || 0) <= Number(this.game.stateVersion || 0)) break;
+            await this.setGameFromResponse(response);
+            this.messages = [...(response.messages || []), ...(response.errors || [])];
+          }
+        } finally {
+          this.gameEventRefreshPending = false;
+        }
+      });
     },
 
     async showNewGameConfig() {
@@ -743,8 +791,13 @@ function createMiniswarApp() {
         this.messages = ["Resolve the pending choice before rewinding."];
         return;
       }
+      if (!this.adminToken) {
+        this.adminToken = String(window.prompt("Enter the administrator token printed by the server.") || "").trim();
+      }
+      if (!this.adminToken) return;
       const response = await this.api(`/api/games/${this.game.id}/rewind`, {
         method: "POST",
+        headers: { Authorization: `Bearer ${this.adminToken}` },
         body: JSON.stringify({ actionIndex }),
       });
       if (response.ok) {
@@ -752,6 +805,9 @@ function createMiniswarApp() {
         this.clearActiveCommand();
         await this.setGameFromResponse(response, { resetSelection: true });
         this.renderArena();
+      }
+      if (!response.ok && (response.errors || []).includes("valid administrator bearer token required")) {
+        this.adminToken = "";
       }
       this.messages = [...(response.messages || []), ...(response.errors || [])];
     },
@@ -1386,6 +1442,8 @@ function createMiniswarApp() {
       await this.setGame(response.game, options);
       await this.$nextTick();
       this.renderOverlays();
+      if (this.isReadOnlyGame()) this.closeGameEvents();
+      else this.startGameEvents();
     },
 
     async setGame(game, options = {}) {
@@ -2084,6 +2142,7 @@ function createArmiesManager() {
     messages: [],
     joiningUnitId: "",
     templateJSONBusy: "",
+    officerAssignmentPending: false,
 
     async initArmies() {
       await Promise.all([this.loadFilters(), this.loadCatalog(), this.loadTemplates(), this.loadArmies()]);
@@ -2459,23 +2518,47 @@ function createArmiesManager() {
     },
 
     async joinUnit(line, parent) {
+      if (this.officerAssignmentPending) return;
       if (!this.attachmentParentOptions(line).some((candidate) => candidate.id === parent.id)) {
         this.messages = [`${this.lineDisplayName(parent)} is no longer eligible for an officer.`];
         return;
       }
-      line.miniCount = 1;
-      line.attachedToUnitId = parent.id;
       this.joiningUnitId = "";
-      await this.saveLine(line, `${this.lineDisplayName(line)} joined ${this.lineDisplayName(parent)} as its officer.`);
+      await this.assignOfficer(line, parent.id, `${this.lineDisplayName(line)} joined ${this.lineDisplayName(parent)} as its officer.`);
     },
 
     async leaveUnit(line) {
+      if (this.officerAssignmentPending) return;
       const parent = (this.selected?.units || []).find((candidate) => candidate.id === line.attachedToUnitId);
-      line.miniCount = 1;
-      line.attachedToUnitId = null;
       this.joiningUnitId = "";
       const parentName = parent ? this.lineDisplayName(parent) : "its unit";
-      await this.saveLine(line, `${this.lineDisplayName(line)} left ${parentName} and is now standalone.`);
+      await this.assignOfficer(line, null, `${this.lineDisplayName(line)} left ${parentName} and is now standalone.`);
+    },
+
+    async assignOfficer(line, attachedToUnitId, confirmation) {
+      this.officerAssignmentPending = true;
+      try {
+        const path =
+          this.mode === "template"
+            ? `/api/army-templates/${this.selected.id}/units/${line.id}`
+            : `/api/armies/${this.selected.id}/units/${line.id}`;
+        const response = await this.api(path, {
+          method: "PATCH",
+          body: JSON.stringify({
+            moniker: this.mode === "template" ? line.defaultMoniker : line.moniker,
+            miniCount: 1,
+            currentHealth: line.currentHealth,
+            attachedToUnitId,
+          }),
+        });
+        if (response.ok) this.selected = this.mode === "template" ? response.template : response.army;
+        this.syncSelectedListSummary();
+        if (this.mode === "template" && this.selected) this.updateTemplateURL(this.selected.name);
+        await Promise.all([this.loadTemplates(), this.loadArmies()]);
+        this.messages = [...(response.ok && confirmation ? [confirmation] : []), ...(response.messages || []), ...(response.errors || [])];
+      } finally {
+        this.officerAssignmentPending = false;
+      }
     },
 
     rosterDisplayGroups() {

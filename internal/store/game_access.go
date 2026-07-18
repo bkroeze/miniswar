@@ -19,6 +19,9 @@ type GamePlayerAccess struct {
 }
 
 func (s *Store) CreateGame(g *game.Game, initialSnapshot string, access []GamePlayerAccess) error {
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+
 	if g.StateVersion <= 0 {
 		g.StateVersion = 1
 	}
@@ -59,13 +62,16 @@ values (?, ?, ?, ?, ?, ?, ?, ?)`, g.ID, player.PlayerID, player.Control, nullabl
 }
 
 func (s *Store) ConsumeGameJoin(joinKeyHash, accessTokenHash string) (GamePlayerAccess, error) {
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+
 	var access GamePlayerAccess
 	joinedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	err := s.db.QueryRow(`
 update game_player_access
-set join_key_hash = null, access_token_hash = ?, joined_at = ?, updated_at = ?
-where join_key_hash = ? and access_token_hash is null
-returning game_id, player_id, control, joined_at`, accessTokenHash, joinedAt, joinedAt, joinKeyHash).Scan(
+set access_token_hash = ?, joined_at = coalesce(joined_at, ?), updated_at = ?
+where join_key_hash = ? and (access_token_hash is null or access_token_hash = ?)
+returning game_id, player_id, control, joined_at`, accessTokenHash, joinedAt, joinedAt, joinKeyHash, accessTokenHash).Scan(
 		&access.GameID, &access.PlayerID, &access.Control, &access.JoinedAt,
 	)
 	if err != nil {

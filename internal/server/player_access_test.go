@@ -75,7 +75,10 @@ func TestRemoteGameJoinAndPlayerMutationAuthorization(t *testing.T) {
 	if !historical.AccessRequired {
 		t.Fatalf("protected historical response = %#v", historical)
 	}
-	assertJSONError(t, rawRequest(srv, http.MethodPost, "/api/games/join", `{"joinKey":"`+remote.JoinKey+`"}`), http.StatusUnauthorized, "join key is invalid or has already been used")
+	retried := decodePlayerAccessResponse(t, rawRequest(srv, http.MethodPost, "/api/games/join", `{"joinKey":"`+remote.JoinKey+`"}`), http.StatusOK)
+	if retried.PlayerID != joined.PlayerID || retried.AccessToken != joined.AccessToken || retried.Game == nil || retried.Game.ID != joined.Game.ID {
+		t.Fatalf("idempotent join retry = %#v, want same seat and token as %#v", retried, joined)
+	}
 
 	for label, payload := range map[string]string{
 		"game state": string(mustJSON(t, joined.Game)),

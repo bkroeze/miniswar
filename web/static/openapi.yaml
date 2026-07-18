@@ -18,6 +18,12 @@ tags:
     description: Game lifecycle and state inspection.
   - name: Army Templates
     description: Portable army-template import and export.
+  - name: Catalog
+    description: Unit catalog discovery.
+  - name: Armies
+    description: Stored army roster discovery.
+  - name: Battlemaps
+    description: Stored battlemap discovery.
   - name: Play
     description: Version-checked gameplay operations.
   - name: Events
@@ -25,6 +31,69 @@ tags:
   - name: Description
     description: Machine-readable API description.
 paths:
+  /api/catalog/units:
+    get:
+      tags: [Catalog]
+      operationId: listCatalogUnits
+      summary: List catalog units
+      parameters:
+        - {name: nation, in: query, schema: {type: string}}
+        - {name: terrain, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: Matching unit catalog entries.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CatalogUnitsResponse'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/catalog/filters:
+    get:
+      tags: [Catalog]
+      operationId: listCatalogFilters
+      summary: List available catalog filters
+      responses:
+        '200':
+          description: Available nation and terrain filter values.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CatalogFiltersResponse'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/army-templates:
+    get:
+      tags: [Army Templates]
+      operationId: listArmyTemplates
+      summary: List stored army templates
+      responses:
+        '200':
+          description: Stored army templates.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ArmyTemplateListResponse'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/armies:
+    get:
+      tags: [Armies]
+      operationId: listArmies
+      summary: List stored army rosters
+      responses:
+        '200':
+          description: Stored army rosters that may be supplied during game creation.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ArmyListResponse'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/battlemaps:
+    get:
+      tags: [Battlemaps]
+      operationId: listBattlemaps
+      summary: List stored battlemaps
+      responses:
+        '200':
+          description: Stored battlemaps that may be supplied during game creation.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BattlemapListResponse'}
+        '500': {$ref: '#/components/responses/InternalError'}
   /api/army-templates/import:
     post:
       tags: [Army Templates]
@@ -86,8 +155,8 @@ paths:
       description: |
         Creates and persists a new game from direct unit setup, stored armies, or unit arrays.
         Set either player control to `remote` to enable protected seats. A protected game's
-        response returns each human seat's bearer token and each remote seat's one-time join
-        key exactly once in `playerAccess`; exchange all credentials only over HTTPS.
+        response returns each human seat's bearer token and each remote seat's join key
+        exactly once in `playerAccess`; exchange all credentials only over HTTPS.
       requestBody:
         required: true
         content:
@@ -124,9 +193,10 @@ paths:
       operationId: joinGame
       summary: Join a remote-controlled game seat
       description: |
-        Atomically consumes a one-time join key and returns the game, assigned `playerId`,
-        a new bearer `accessToken`, current state version, and normalized decision. The same
-        join key cannot be used twice. Submit the key and receive the token only over HTTPS.
+        Redeems a join key and returns the game, assigned `playerId`, a bearer `accessToken`,
+        current state version, and normalized decision. Retrying the same exchange returns
+        the same token, so a dropped response cannot strand the seat. Submit the key and
+        receive the token only over HTTPS.
       requestBody:
         required: true
         content:
@@ -348,11 +418,11 @@ paths:
       summary: Preview a placement, activation, or action
       description: |
         Simulates an `ActionRequest` against an isolated copy of the current state. The
-        `type` may be `place`, `activate`, or any normal action type. The response sets
+        `type` may be `place`, `activate`, or any normal action type. Actions that would
+        consume randomness are rejected without disclosing their rolls or outcomes. The response sets
         `preview: true` and includes the simulated game, action, messages, and normalized
         decision. Preview never persists state, snapshots, action history, or random-number
-        progress; repeated previews from an unchanged state observe the same persisted RNG
-        position. Both the top-level response and simulated game retain the current,
+        progress. Both the top-level response and simulated game retain the current,
         unincremented `stateVersion`, so a returned option remains based on the version
         supplied by the caller. A stale `expectedStateVersion` is rejected with 409.
       requestBody:
@@ -384,6 +454,8 @@ paths:
       operationId: rewindGame
       summary: Rewind to an action snapshot
       description: Restores the snapshot at `actionIndex`, discards later snapshots, and publishes a new current state.
+      security:
+        - AdminBearer: []
       requestBody:
         required: true
         content:
@@ -399,6 +471,8 @@ paths:
                 $ref: '#/components/schemas/GameStateResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -478,6 +552,11 @@ components:
       scheme: bearer
       bearerFormat: Miniswar player access token
       description: Required for the request body playerId when the game has remote access enabled.
+    AdminBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: Miniswar administrator token
+      description: Required for destructive administrative operations such as rewind.
   parameters:
     GameId:
       name: id
@@ -618,6 +697,46 @@ components:
           items:
             type: object
             additionalProperties: true
+    CatalogUnitsResponse:
+      type: object
+      additionalProperties: false
+      required: [ok, units, messages]
+      properties:
+        ok: {type: boolean, const: true}
+        units: {type: array, items: {type: object, additionalProperties: true}}
+        messages: {type: array, items: {type: string}}
+    CatalogFiltersResponse:
+      type: object
+      additionalProperties: false
+      required: [ok, filters, messages]
+      properties:
+        ok: {type: boolean, const: true}
+        filters: {type: object, additionalProperties: true}
+        messages: {type: array, items: {type: string}}
+    ArmyTemplateListResponse:
+      type: object
+      additionalProperties: false
+      required: [ok, templates, messages]
+      properties:
+        ok: {type: boolean, const: true}
+        templates: {type: array, items: {$ref: '#/components/schemas/ArmyTemplateResource'}}
+        messages: {type: array, items: {type: string}}
+    ArmyListResponse:
+      type: object
+      additionalProperties: false
+      required: [ok, armies, messages]
+      properties:
+        ok: {type: boolean, const: true}
+        armies: {type: array, items: {type: object, additionalProperties: true}}
+        messages: {type: array, items: {type: string}}
+    BattlemapListResponse:
+      type: object
+      additionalProperties: false
+      required: [ok, battlemaps, messages]
+      properties:
+        ok: {type: boolean, const: true}
+        battlemaps: {type: array, items: {$ref: '#/components/schemas/Battlemap'}}
+        messages: {type: array, items: {type: string}}
     ExpectedStateVersion:
       type: integer
       format: int64
@@ -749,7 +868,7 @@ components:
       type: string
       enum: [human, remote]
       default: human
-      description: Human seats belong to the creator; remote seats receive a one-time join key.
+      description: Human seats belong to the creator; remote seats receive a recoverable join key.
     Setup:
       type: object
       additionalProperties: false
@@ -787,10 +906,15 @@ components:
           minLength: 1
         battlemap:
           $ref: '#/components/schemas/Battlemap'
-      anyOf:
-        - required: [player1, player2]
-        - required: [player1Units, player2Units]
-        - required: [player1ArmyId, player2ArmyId]
+      allOf:
+        - anyOf:
+            - required: [player1]
+            - required: [player1Units]
+            - required: [player1ArmyId]
+        - anyOf:
+            - required: [player2]
+            - required: [player2Units]
+            - required: [player2ArmyId]
     UnitSetup:
       type: object
       additionalProperties: false
@@ -877,7 +1001,7 @@ components:
         joinKey:
           type: string
           readOnly: true
-          description: One-time remote-seat join key. Present only in the protected create-game response.
+          description: Remote-seat join key. Present only in the protected create-game response; repeat redemption returns the same access token.
         accessToken:
           type: string
           readOnly: true
@@ -937,7 +1061,7 @@ components:
         accessToken:
           type: string
           readOnly: true
-          description: New bearer credential returned exactly once by a successful join.
+          description: Bearer credential returned by a successful join; repeat redemption of the same key returns the same value.
         playerAccess:
           type: array
           readOnly: true

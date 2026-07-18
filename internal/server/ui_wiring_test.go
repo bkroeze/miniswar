@@ -68,7 +68,7 @@ func TestSpecialRuleUIBindings(t *testing.T) {
 			`type: "resolve_choice"`,
 			`attachedToUnitId: line.attachedToUnitId || null`,
 			`miniCount: this.attachmentKind({ catalogUnit: unit }) ? 1 : undefined`,
-			`line.miniCount = 1`,
+			`miniCount: 1`,
 			`this.effectiveActivationNumber(unit)`,
 			`this.miniOfficerMarker(unit, mini)`,
 			`action?.actionTargets`,
@@ -391,19 +391,17 @@ func TestOfficerAssignmentUIBehavior(t *testing.T) {
 	}
 
 	join := appMethodSource(t, appJS, "async joinUnit(line, parent)")
-	joinCount := strings.Index(join, "line.miniCount = 1")
-	joinLink := strings.Index(join, "line.attachedToUnitId = parent.id")
-	joinSave := strings.Index(join, "await this.saveLine")
-	if joinCount < 0 || joinLink < joinCount || joinSave < joinLink {
-		t.Errorf("joinUnit must set count one, link the parent, then persist; source:\n%s", join)
+	if !strings.Contains(join, "if (this.officerAssignmentPending) return") || !strings.Contains(join, "await this.assignOfficer(line, parent.id") {
+		t.Errorf("joinUnit must serialize officer assignment and persist through the authoritative helper; source:\n%s", join)
 	}
 
 	leave := appMethodSource(t, appJS, "async leaveUnit(line)")
-	leaveCount := strings.Index(leave, "line.miniCount = 1")
-	leaveLink := strings.Index(leave, "line.attachedToUnitId = null")
-	leaveSave := strings.Index(leave, "await this.saveLine")
-	if leaveCount < 0 || leaveLink < leaveCount || leaveSave < leaveLink {
-		t.Errorf("leaveUnit must keep count one, clear the link, then persist; source:\n%s", leave)
+	if !strings.Contains(leave, "if (this.officerAssignmentPending) return") || !strings.Contains(leave, "await this.assignOfficer(line, null") {
+		t.Errorf("leaveUnit must serialize officer assignment and persist through the authoritative helper; source:\n%s", leave)
+	}
+	assign := appMethodSource(t, appJS, "async assignOfficer(line, attachedToUnitId, confirmation)")
+	if !strings.Contains(assign, "this.officerAssignmentPending = true") || !strings.Contains(assign, "miniCount: 1") || !strings.Contains(assign, "this.officerAssignmentPending = false") {
+		t.Errorf("assignOfficer must hold the assignment lock through the authoritative response; source:\n%s", assign)
 	}
 
 	armiesHTML := mustReadFile(t, filepath.Join(root, "web/templates/armies.html"))
@@ -417,12 +415,51 @@ func TestOfficerAssignmentUIBehavior(t *testing.T) {
 	}
 	for _, binding := range []string{
 		`@click="leaveUnit(group.officer)"`,
+		`:disabled="officerAssignmentPending"`,
 		`@change="saveLine(group.officer)"`,
 		`@click="removeLine(group.officer)"`,
 		`x-model.number="group.officer.miniCount"`,
 	} {
 		if !strings.Contains(armiesHTML, binding) {
 			t.Errorf("officer card is missing deterministic officer binding %q", binding)
+		}
+	}
+}
+
+func TestLiveGameSSELifecycle(t *testing.T) {
+	appJS := mustReadFile(t, filepath.Join(repoRoot(t), "web/static/app.js"))
+	start := appMethodSource(t, appJS, "startGameEvents()")
+	for _, requirement := range []string{
+		"new EventSource",
+		`source.addEventListener("state"`,
+		"notification.stateVersion",
+		"await this.setGameFromResponse(response)",
+		"this.gameEventRefreshPending",
+	} {
+		if !strings.Contains(start, requirement) {
+			t.Errorf("startGameEvents is missing %q; source:\n%s", requirement, start)
+		}
+	}
+	closeEvents := appMethodSource(t, appJS, "closeGameEvents()")
+	if !strings.Contains(closeEvents, "gameEventSource?.close()") {
+		t.Errorf("closeGameEvents must close the active stream; source:\n%s", closeEvents)
+	}
+	setGame := appMethodSource(t, appJS, "async setGameFromResponse(response, options = {})")
+	if !strings.Contains(setGame, "if (this.isReadOnlyGame()) this.closeGameEvents()") || !strings.Contains(setGame, "else this.startGameEvents()") {
+		t.Errorf("setGameFromResponse must bind the SSE lifecycle to live state; source:\n%s", setGame)
+	}
+}
+
+func TestBrowserRewindSuppliesAdministratorToken(t *testing.T) {
+	appJS := mustReadFile(t, filepath.Join(repoRoot(t), "web/static/app.js"))
+	rewind := appMethodSource(t, appJS, "async rewind(actionIndex)")
+	for _, requirement := range []string{
+		`window.prompt("Enter the administrator token printed by the server.")`,
+		"Authorization: `Bearer ${this.adminToken}`",
+		`this.adminToken = ""`,
+	} {
+		if !strings.Contains(rewind, requirement) {
+			t.Errorf("rewind is missing %q; source:\n%s", requirement, rewind)
 		}
 	}
 }

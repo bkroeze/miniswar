@@ -1,7 +1,9 @@
 package server
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -112,7 +114,11 @@ func (s *Server) gameEvents(w http.ResponseWriter, r *http.Request) {
 
 	g, err := s.store.GetGame(gameID)
 	if err != nil {
-		writeError(w, http.StatusNotFound, err)
+		status := http.StatusInternalServerError
+		if errors.Is(err, sql.ErrNoRows) {
+			status = http.StatusNotFound
+		}
+		writeError(w, status, err)
 		return
 	}
 	current, err := eventForGame(g)

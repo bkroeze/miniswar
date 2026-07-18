@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -217,6 +218,31 @@ func TestCreateActivateActionAndRewind(t *testing.T) {
 	rewoundUnit := unitByID(rewound.Game, unit.ID)
 	if rewoundUnit.X != unit.X || rewoundUnit.Y != unit.Y {
 		t.Fatalf("rewind did not restore unit position: got (%v,%v), want (%v,%v)", rewoundUnit.X, rewoundUnit.Y, unit.X, unit.Y)
+	}
+}
+
+func TestRewindRequiresAdministratorToken(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	handler := New(st, game.NewEngine(1)).Routes()
+	created := request(t, handler, http.MethodPost, "/api/games", `{"player1":{"baseWidthMm":25,"baseDepthMm":25,"count":1},"player2":{"baseWidthMm":25,"baseDepthMm":25,"count":1}}`)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create status = %d: %s", created.Code, created.Body.String())
+	}
+	var response game.APIResponse
+	if err := json.Unmarshal(created.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf(`{"expectedStateVersion":%d,"actionIndex":-1}`, response.StateVersion)
+	assertJSONError(t, rawRequest(handler, http.MethodPost, "/api/games/"+response.Game.ID+"/rewind", body), http.StatusUnauthorized, "valid administrator bearer token required")
+	assertJSONError(t, bearerRequest(handler, http.MethodPost, "/api/games/"+response.Game.ID+"/rewind", body, "wrong"), http.StatusUnauthorized, "valid administrator bearer token required")
+	provider := handler.(interface{ AdminToken() string })
+	if got := bearerRequest(handler, http.MethodPost, "/api/games/"+response.Game.ID+"/rewind", body, provider.AdminToken()); got.Code != http.StatusOK {
+		t.Fatalf("authorized rewind status = %d: %s", got.Code, got.Body.String())
 	}
 }
 
@@ -1888,6 +1914,11 @@ func request(t *testing.T, handler http.Handler, method, path, body string) *htt
 					}
 				}
 			}
+		}
+	}
+	if method == http.MethodPost && len(parts) == 4 && parts[0] == "api" && parts[1] == "games" && parts[3] == "rewind" {
+		if provider, ok := handler.(interface{ AdminToken() string }); ok {
+			return bearerRequest(handler, method, path, body, provider.AdminToken())
 		}
 	}
 	return rawRequest(handler, method, path, body)

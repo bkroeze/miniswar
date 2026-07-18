@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"miniswar/internal/game"
@@ -63,5 +64,62 @@ func TestSaveMutationRejectsStaleStateVersionAtomically(t *testing.T) {
 	}
 	if len(snapshots) != 1 || snapshots[0].Index != 0 {
 		t.Fatalf("conflicted transaction changed snapshots: %#v", snapshots)
+	}
+}
+
+func TestConcurrentSaveMutationReturnsStateConflict(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "concurrent-state-version.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	g, err := game.NewEngine(1).NewGame(game.Setup{
+		BattlemapID: "old_road",
+		Player1:     game.UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1},
+		Player2:     game.UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveGame(g); err != nil {
+		t.Fatal(err)
+	}
+	before, err := game.Snapshot(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	var wg sync.WaitGroup
+	for round := 2; round <= 3; round++ {
+		candidate := *g
+		candidate.Round = round
+		candidate.StateVersion = 2
+		wg.Add(1)
+		go func(candidate game.Game, actionIndex int) {
+			defer wg.Done()
+			<-start
+			results <- st.SaveMutation(&candidate, actionIndex, before, 1)
+		}(candidate, round)
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+
+	var succeeded, conflicted int
+	for err := range results {
+		switch {
+		case err == nil:
+			succeeded++
+		case errors.Is(err, ErrStateConflict):
+			conflicted++
+		default:
+			t.Fatalf("concurrent mutation error = %v, want ErrStateConflict", err)
+		}
+	}
+	if succeeded != 1 || conflicted != 1 {
+		t.Fatalf("concurrent results = %d succeeded, %d conflicted", succeeded, conflicted)
 	}
 }

@@ -60,6 +60,9 @@ func (s *Store) GetBattlemap(id string) (game.Battlemap, error) {
 }
 
 func (s *Store) CreateBattlemap(battlemap game.Battlemap) (game.Battlemap, error) {
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+
 	if battlemap.ID == "" {
 		battlemap.ID = newID("map")
 	}
@@ -81,6 +84,9 @@ func (s *Store) CreateBattlemap(battlemap game.Battlemap) (game.Battlemap, error
 }
 
 func (s *Store) UpdateBattlemap(id string, battlemap game.Battlemap) (game.Battlemap, error) {
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+
 	existing, err := s.GetBattlemap(id)
 	if err != nil {
 		return game.Battlemap{}, err
@@ -107,6 +113,9 @@ func (s *Store) UpdateBattlemap(id string, battlemap game.Battlemap) (game.Battl
 }
 
 func (s *Store) DeleteBattlemap(id string) error {
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+
 	var isBuiltin int
 	err := s.db.QueryRow(`select is_builtin from battlemaps where id = ?`, id).Scan(&isBuiltin)
 	if errors.Is(err, sql.ErrNoRows) {

@@ -129,15 +129,15 @@
                   <input :id="`moniker-${group.parent.id}`" x-model="group.parent.moniker" @change="saveLine(group.parent)">
                 </label>
                 <div class="officer-assignment-actions" x-show="attachmentKind(group.parent)">
-                  <button type="button" x-show="!group.parent.attachedToUnitId" @click="toggleJoinUnit(group.parent)" :aria-expanded="(joiningUnitId === group.parent.id).toString()" :aria-controls="`join-targets-${group.parent.id}`" :aria-label="`Join ${lineDisplayName(group.parent)} to a unit`">Join Unit</button>
-                  <button type="button" x-show="group.parent.attachedToUnitId" @click="leaveUnit(group.parent)" :aria-label="`Remove ${lineDisplayName(group.parent)} from its unit`">Leave Unit</button>
+                  <button type="button" x-show="!group.parent.attachedToUnitId" :disabled="officerAssignmentPending" @click="toggleJoinUnit(group.parent)" :aria-expanded="(joiningUnitId === group.parent.id).toString()" :aria-controls="`join-targets-${group.parent.id}`" :aria-label="`Join ${lineDisplayName(group.parent)} to a unit`">Join Unit</button>
+                  <button type="button" x-show="group.parent.attachedToUnitId" :disabled="officerAssignmentPending" @click="leaveUnit(group.parent)" :aria-label="`Remove ${lineDisplayName(group.parent)} from its unit`">Leave Unit</button>
                 </div>
                 <section class="join-unit-panel" x-show="joiningUnitId === group.parent.id" x-cloak :id="`join-targets-${group.parent.id}`" :aria-labelledby="`join-targets-title-${group.parent.id}`">
                   <h3 :id="`join-targets-title-${group.parent.id}`">Choose a unit</h3>
                   <p>Select one eligible unit for this <span x-text="attachmentKind(group.parent)"></span>.</p>
                   <div class="join-unit-targets">
                     <template x-for="target in attachmentParentOptions(group.parent)" :key="target.id">
-                      <button type="button" @click="joinUnit(group.parent, target)" :aria-label="`Join ${lineDisplayName(group.parent)} to ${lineDisplayName(target)}, ${target.id}`">
+                      <button type="button" :disabled="officerAssignmentPending" @click="joinUnit(group.parent, target)" :aria-label="`Join ${lineDisplayName(group.parent)} to ${lineDisplayName(target)}, ${target.id}`">
                         <strong x-text="lineDisplayName(target)"></strong>
                         <small x-text="`${target.catalogUnit.unitName} · ${target.catalogUnit.race || target.catalogUnit.nation} · ${target.id}`"></small>
                       </button>
@@ -173,7 +173,7 @@
                     <input :id="`moniker-${group.officer.id}`" x-model="group.officer.moniker" @change="saveLine(group.officer)">
                   </label>
                   <div class="officer-assignment-actions">
-                    <button type="button" @click="leaveUnit(group.officer)" :aria-label="`Remove ${lineDisplayName(group.officer)} from its unit`">Leave Unit</button>
+                    <button type="button" :disabled="officerAssignmentPending" @click="leaveUnit(group.officer)" :aria-label="`Remove ${lineDisplayName(group.officer)} from its unit`">Leave Unit</button>
                   </div>
                   <div class="roster-line-fields">
                     <label :for="`figures-${group.officer.id}`">Figures

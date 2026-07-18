@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -12,7 +11,7 @@ import (
 	"miniswar/internal/store"
 )
 
-func TestPreviewActivateSimulatesWithoutPersistence(t *testing.T) {
+func TestPreviewRejectsRandomOutcomesWithoutPersistence(t *testing.T) {
 	st, engine, g := previewTestGame(t)
 	defer st.Close()
 
@@ -35,15 +34,9 @@ func TestPreviewActivateSimulatesWithoutPersistence(t *testing.T) {
 		Type:                 game.ActionActivate,
 	})
 
-	first := previewResponse(t, rawRequest(handler, http.MethodPost, "/api/games/"+g.ID+"/preview", body), http.StatusOK)
-	if !first.Preview || first.StateVersion != g.StateVersion || first.Game.StateVersion != g.StateVersion {
-		t.Fatalf("preview flags/version = preview %v, response %d, game %d; want true and unchanged %d", first.Preview, first.StateVersion, first.Game.StateVersion, g.StateVersion)
-	}
-	if first.Action == nil || first.Action.Type != game.ActionActivate || first.Game.CurrentActivation == nil {
-		t.Fatalf("activation was not simulated: action=%#v activation=%#v", first.Action, first.Game.CurrentActivation)
-	}
-	if len(first.Roll) == 0 || first.Game.RandomRollIndex <= g.RandomRollIndex {
-		t.Fatalf("simulated activation did not roll: roll=%v random index=%d", first.Roll, first.Game.RandomRollIndex)
+	response := previewResponse(t, rawRequest(handler, http.MethodPost, "/api/games/"+g.ID+"/preview", body), http.StatusBadRequest)
+	if response.OK || response.Game != nil || response.Action != nil || len(response.Roll) != 0 || len(response.Errors) != 1 || response.Errors[0] != "preview is unavailable for actions with random outcomes" {
+		t.Fatalf("random preview response leaked an outcome: %#v", response)
 	}
 
 	persisted, err := st.GetGame(g.ID)
@@ -54,10 +47,6 @@ func TestPreviewActivateSimulatesWithoutPersistence(t *testing.T) {
 		t.Fatalf("preview persisted state: version=%d random=%d phase=%q activation=%#v actions=%d", persisted.StateVersion, persisted.RandomRollIndex, persisted.Phase, persisted.CurrentActivation, len(persisted.ActionHistory))
 	}
 
-	second := previewResponse(t, rawRequest(handler, http.MethodPost, "/api/games/"+g.ID+"/preview", body), http.StatusOK)
-	if !reflect.DeepEqual(second.Roll, first.Roll) || !reflect.DeepEqual(second.Action.Result, first.Action.Result) {
-		t.Fatalf("repeated preview consumed random state: first roll/result=%v %#v, second=%v %#v", first.Roll, first.Action.Result, second.Roll, second.Action.Result)
-	}
 }
 
 func TestPreviewPlaceSimulatesWithoutPersistence(t *testing.T) {
@@ -180,8 +169,20 @@ func TestOpenAPIRoute(t *testing.T) {
 	body := res.Body.String()
 	if !strings.Contains(body, "openapi:") || !strings.Contains(body, "/api/games/{id}/preview:") ||
 		!strings.Contains(body, "/api/games/join:") || !strings.Contains(body, "/api/games/session:") || !strings.Contains(body, "PlayerBearer:") ||
+		!strings.Contains(body, "AdminBearer:") || !strings.Contains(body, "/api/catalog/units:") || !strings.Contains(body, "/api/catalog/filters:") ||
+		!strings.Contains(body, "/api/armies:") || !strings.Contains(body, "/api/battlemaps:") ||
 		!strings.Contains(body, "/api/army-templates/import:") || !strings.Contains(body, "/api/army-templates/{id}/export:") {
 		t.Fatalf("OpenAPI response is missing a documented API route:\n%s", body)
+	}
+	for _, mixedSetupRequirement := range []string{
+		"- required: [player1ArmyId]",
+		"- required: [player2Units]",
+		"- required: [player1Units]",
+		"- required: [player2ArmyId]",
+	} {
+		if !strings.Contains(body, mixedSetupRequirement) {
+			t.Fatalf("OpenAPI setup schema is missing independent player source %q", mixedSetupRequirement)
+		}
 	}
 }
 

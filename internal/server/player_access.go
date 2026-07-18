@@ -92,6 +92,11 @@ func hashCredential(credential string) string {
 	return hex.EncodeToString(hash[:])
 }
 
+func accessTokenForJoinKey(joinKey string) string {
+	hash := sha256.Sum256([]byte("miniswar-player-access:" + joinKey))
+	return "mws_" + base64.RawURLEncoding.EncodeToString(hash[:])
+}
+
 func (s *Server) joinGame(w http.ResponseWriter, r *http.Request) {
 	var req joinGameRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -103,15 +108,11 @@ func (s *Server) joinGame(w http.ResponseWriter, r *http.Request) {
 		writeErrorMessage(w, http.StatusBadRequest, "joinKey is required")
 		return
 	}
-	accessToken, err := randomCredential("mws_")
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
+	accessToken := accessTokenForJoinKey(req.JoinKey)
 	access, err := s.store.ConsumeGameJoin(hashCredential(req.JoinKey), hashCredential(accessToken))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			writeErrorMessage(w, http.StatusUnauthorized, "join key is invalid or has already been used")
+			writeErrorMessage(w, http.StatusUnauthorized, "join key is invalid")
 			return
 		}
 		writeError(w, http.StatusInternalServerError, err)
@@ -173,6 +174,16 @@ func (s *Server) authorizePlayerMutation(w http.ResponseWriter, r *http.Request,
 	if !ok || expectedHash == "" || subtle.ConstantTimeCompare([]byte(expectedHash), []byte(hashCredential(credential))) != 1 {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		writeErrorMessage(w, http.StatusUnauthorized, fmt.Sprintf("valid bearer access token required for player %d", playerID))
+		return false
+	}
+	return true
+}
+
+func (s *Server) authorizeAdmin(w http.ResponseWriter, r *http.Request) bool {
+	credential, ok := bearerCredential(r)
+	if !ok || subtle.ConstantTimeCompare([]byte(s.adminTokenHash), []byte(hashCredential(credential))) != 1 {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		writeErrorMessage(w, http.StatusUnauthorized, "valid administrator bearer token required")
 		return false
 	}
 	return true

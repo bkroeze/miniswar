@@ -57,7 +57,7 @@ A protected player seat uses an `mws_...` bearer token. Keep it in
 `MINISWAR_TOKEN`; never put a token or one-time key in a URL, file, commit, or final
 response. Use HTTPS for non-local servers.
 
-Exchange a `join_...` key exactly once:
+Exchange a `join_...` key; retrying returns the same access token:
 
 ```sh
 JOIN_RESPONSE=$(

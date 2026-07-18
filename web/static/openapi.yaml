@@ -869,7 +869,7 @@ components:
       type: string
       enum: [human, remote]
       default: human
-      description: Human seats belong to the creator; remote seats receive a recoverable join key.
+      description: Human seats belong to the creator; remote seats receive a one-time join key that must be paired with the joining client's redemption key for retries.
     Setup:
       type: object
       additionalProperties: false
@@ -991,7 +991,9 @@ components:
           writeOnly: true
         redemptionKey:
           type: string
-          minLength: 1
+          minLength: 71
+          maxLength: 71
+          pattern: '^redeem_[a-f0-9]{64}$'
           writeOnly: true
           description: Client-generated random secret retained only until a successful redemption; retries must reuse it.
     PlayerAccessCredential:

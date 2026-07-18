@@ -75,14 +75,15 @@ func sqliteDSN(path string) string {
 		if strings.Contains(path, "?") {
 			sep = "&"
 		}
-		return path + sep + "_pragma=foreign_keys(1)"
+		return path + sep + "_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
 	}
 	if path == ":memory:" {
-		return fmt.Sprintf("file:miniswar-memory-%d?mode=memory&cache=shared&_pragma=foreign_keys(1)", atomic.AddUint64(&memoryStoreID, 1))
+		return fmt.Sprintf("file:miniswar-memory-%d?mode=memory&cache=shared&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)", atomic.AddUint64(&memoryStoreID, 1))
 	}
 	u := url.URL{Scheme: "file", Path: path}
 	q := u.Query()
 	q.Add("_pragma", "foreign_keys(1)")
+	q.Add("_pragma", "busy_timeout(5000)")
 	u.RawQuery = q.Encode()
 	return u.String()
 }
@@ -303,7 +304,7 @@ order by g.updated_at desc`)
 	}
 	defer rows.Close()
 
-	var out []game.GameSummary
+	out := make([]game.GameSummary, 0)
 	for rows.Next() {
 		var id, state, created, updated string
 		var stateVersion int64

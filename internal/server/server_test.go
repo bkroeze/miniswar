@@ -929,6 +929,10 @@ func TestListGamesReturnsSummaries(t *testing.T) {
 	defer st.Close()
 
 	srv := New(st, game.NewEngine(1)).Routes()
+	empty := request(t, srv, http.MethodGet, "/api/games", "")
+	if empty.Code != http.StatusOK || !strings.Contains(empty.Body.String(), `"games":[]`) {
+		t.Fatalf("empty game list = %d %s, want explicit games array", empty.Code, empty.Body.String())
+	}
 	createBody := `{"battlemapId":"forest_wall","player1Units":[{"baseWidthMm":25,"baseDepthMm":25,"count":5}],"player2Units":[{"baseWidthMm":25,"baseDepthMm":25,"count":5}]}`
 	res := request(t, srv, http.MethodPost, "/api/games", createBody)
 	if res.Code != http.StatusCreated {

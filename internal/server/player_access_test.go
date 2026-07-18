@@ -42,7 +42,8 @@ func TestRemoteGameJoinAndPlayerMutationAuthorization(t *testing.T) {
 		t.Fatalf("remote credential = %#v", remote)
 	}
 
-	redemptionKey := "redeem_client_secret"
+	assertJSONError(t, rawRequest(srv, http.MethodPost, "/api/games/join", `{"joinKey":"`+remote.JoinKey+`","redemptionKey":"x"}`), http.StatusBadRequest, "redemptionKey must use the redeem_ prefix followed by 64 lowercase hexadecimal characters")
+	redemptionKey := "redeem_" + strings.Repeat("a", 64)
 	joinBody := `{"joinKey":"` + remote.JoinKey + `","redemptionKey":"` + redemptionKey + `"}`
 	joinResponse := rawRequest(srv, http.MethodPost, "/api/games/join", joinBody)
 	joined := decodePlayerAccessResponse(t, joinResponse, http.StatusOK)
@@ -81,7 +82,7 @@ func TestRemoteGameJoinAndPlayerMutationAuthorization(t *testing.T) {
 	if retried.PlayerID != joined.PlayerID || retried.AccessToken != joined.AccessToken || retried.Game == nil || retried.Game.ID != joined.Game.ID {
 		t.Fatalf("idempotent join retry = %#v, want same seat and token as %#v", retried, joined)
 	}
-	assertJSONError(t, rawRequest(srv, http.MethodPost, "/api/games/join", `{"joinKey":"`+remote.JoinKey+`","redemptionKey":"redeem_other_client"}`), http.StatusUnauthorized, "join key is invalid")
+	assertJSONError(t, rawRequest(srv, http.MethodPost, "/api/games/join", `{"joinKey":"`+remote.JoinKey+`","redemptionKey":"redeem_`+strings.Repeat("b", 64)+`"}`), http.StatusUnauthorized, "join key is invalid")
 
 	for label, payload := range map[string]string{
 		"game state": string(mustJSON(t, joined.Game)),

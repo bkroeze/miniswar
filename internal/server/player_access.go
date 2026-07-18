@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -19,6 +20,8 @@ import (
 )
 
 const credentialByteCount = 32
+
+var redemptionKeyPattern = regexp.MustCompile(`^redeem_[a-f0-9]{64}$`)
 
 type joinGameRequest struct {
 	JoinKey       string `json:"joinKey"`
@@ -110,8 +113,8 @@ func (s *Server) joinGame(w http.ResponseWriter, r *http.Request) {
 		writeErrorMessage(w, http.StatusBadRequest, "joinKey is required")
 		return
 	}
-	if req.RedemptionKey == "" {
-		writeErrorMessage(w, http.StatusBadRequest, "redemptionKey is required")
+	if !redemptionKeyPattern.MatchString(req.RedemptionKey) {
+		writeErrorMessage(w, http.StatusBadRequest, "redemptionKey must use the redeem_ prefix followed by 64 lowercase hexadecimal characters")
 		return
 	}
 	accessToken := accessTokenForJoin(req.JoinKey, req.RedemptionKey)

@@ -39,6 +39,22 @@ func TestEnsureSQLiteParentDirSkipsSQLiteDSNs(t *testing.T) {
 	}
 }
 
+func TestOpenConfiguresSQLiteBusyTimeout(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "busy.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	var timeout int
+	if err := st.db.QueryRow(`pragma busy_timeout`).Scan(&timeout); err != nil {
+		t.Fatal(err)
+	}
+	if timeout != 5000 {
+		t.Fatalf("busy timeout = %d, want 5000", timeout)
+	}
+}
+
 func TestOpenExistingDatabasePreservesUserCreatedRows(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "storage", "miniswar.sqlite")
 	st, err := Open(dbPath)

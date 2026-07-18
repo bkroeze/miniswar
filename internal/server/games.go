@@ -10,6 +10,12 @@ import (
 	"miniswar/internal/game"
 )
 
+type gameListResponse struct {
+	OK       bool               `json:"ok"`
+	Games    []game.GameSummary `json:"games"`
+	Messages []string           `json:"messages"`
+}
+
 func (s *Server) createGame(w http.ResponseWriter, r *http.Request) {
 	var req game.Setup
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -103,7 +109,7 @@ func (s *Server) listGames(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, game.APIResponse{OK: true, Games: games, Messages: []string{}})
+	writeJSON(w, http.StatusOK, gameListResponse{OK: true, Games: games, Messages: []string{}})
 }
 
 func (s *Server) getGame(w http.ResponseWriter, r *http.Request) {

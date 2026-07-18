@@ -64,7 +64,7 @@ Exchange a `join_...` key with a client-generated redemption key. Preserve both 
 the response is safely parsed; retrying the same pair returns the same access token:
 
 ```sh
-: "${MINISWAR_REDEMPTION_KEY:=$(python3 -c 'import secrets; print("redeem_" + secrets.token_urlsafe(32))')}"
+: "${MINISWAR_REDEMPTION_KEY:=$(python3 -c 'import secrets; print("redeem_" + secrets.token_hex(32))')}"
 export MINISWAR_REDEMPTION_KEY
 JOIN_RESPONSE=$(
   python3 -c 'import json,os; print(json.dumps({"joinKey": os.environ["MINISWAR_JOIN_KEY"], "redemptionKey": os.environ["MINISWAR_REDEMPTION_KEY"]}))' |

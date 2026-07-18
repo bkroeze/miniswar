@@ -81,6 +81,12 @@ function createMiniswarApp() {
 
     openJoinGame() {
       this.joinGameError = "";
+      const pendingJoin = this.pendingJoin();
+      if (pendingJoin) {
+        this.joinCredential = pendingJoin.joinKey;
+        this.joinRedemptionKey = pendingJoin.redemptionKey;
+        this.joinRedemptionJoinKey = pendingJoin.joinKey;
+      }
       this.joinGameOpen = true;
       this.$nextTick(() => this.$refs.joinGameCredential?.focus());
     },
@@ -109,11 +115,16 @@ function createMiniswarApp() {
       this.joinGameError = "";
       try {
         if (isJoinKey && (this.joinRedemptionJoinKey !== credential || !this.joinRedemptionKey)) {
+          const pendingJoin = this.pendingJoin();
           const bytes = new Uint8Array(32);
-          crypto.getRandomValues(bytes);
-          this.joinRedemptionKey = `redeem_${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+          if (pendingJoin?.joinKey === credential) this.joinRedemptionKey = pendingJoin.redemptionKey;
+          else {
+            crypto.getRandomValues(bytes);
+            this.joinRedemptionKey = `redeem_${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+          }
           this.joinRedemptionJoinKey = credential;
         }
+        if (isJoinKey) this.persistPendingJoin(credential, this.joinRedemptionKey);
         const response = isAccessToken
           ? await this.api("/api/games/session", {
               headers: { Authorization: `Bearer ${credential}` },
@@ -134,14 +145,17 @@ function createMiniswarApp() {
           this.joinGameError = "The server returned an incomplete game session. Request a new credential and try again.";
           return;
         }
-        this.persistPlayerAccessToken(response.game.id, response.playerId, token);
+        const tokenPersisted = this.persistPlayerAccessToken(response.game.id, response.playerId, token);
+        if (isJoinKey && tokenPersisted) this.clearPendingJoin();
         this.enterGameDisplay();
         await this.setGameFromResponse(response, { resetSelection: true, readOnly: false });
         this.messages = [...(response.messages || []), ...(response.errors || [])];
         this.joinGameOpen = false;
         this.joinCredential = "";
-        this.joinRedemptionKey = "";
-        this.joinRedemptionJoinKey = "";
+        if (!isJoinKey || tokenPersisted) {
+          this.joinRedemptionKey = "";
+          this.joinRedemptionJoinKey = "";
+        }
         this.joinGameError = "";
       } catch {
         this.joinGameError = "Unable to join game. Check your connection and try again.";
@@ -278,8 +292,40 @@ function createMiniswarApp() {
       return `miniswar:game:${String(gameId)}:player:${String(playerId)}:access-token`;
     },
 
+    pendingJoinStorageKey() {
+      return "miniswar:pending-join";
+    },
+
+    pendingJoin() {
+      try {
+        const pending = JSON.parse(sessionStorage.getItem(this.pendingJoinStorageKey()) || "null");
+        if (
+          typeof pending?.joinKey === "string" &&
+          pending.joinKey.startsWith("join_") &&
+          typeof pending?.redemptionKey === "string" &&
+          /^redeem_[a-f0-9]{64}$/.test(pending.redemptionKey)
+        ) return pending;
+      } catch {}
+      return null;
+    },
+
+    persistPendingJoin(joinKey, redemptionKey) {
+      try {
+        sessionStorage.setItem(this.pendingJoinStorageKey(), JSON.stringify({ joinKey, redemptionKey }));
+        return true;
+      } catch {
+        return false;
+      }
+    },
+
+    clearPendingJoin() {
+      try {
+        sessionStorage.removeItem(this.pendingJoinStorageKey());
+      } catch {}
+    },
+
     persistPlayerAccessToken(gameId, playerId, accessToken) {
-      if (!gameId || playerId === undefined || playerId === null || !accessToken) return;
+      if (!gameId || playerId === undefined || playerId === null || !accessToken) return false;
       const key = this.playerAccessStorageKey(gameId, playerId);
       this.playerAccessTokens = {
         ...this.playerAccessTokens,
@@ -287,8 +333,10 @@ function createMiniswarApp() {
       };
       try {
         localStorage.setItem(key, accessToken);
+        return true;
       } catch {
         // The in-memory copy keeps this tab usable when persistent storage is unavailable.
+        return false;
       }
     },
 
@@ -2194,6 +2242,28 @@ function createArmiesManager() {
     joiningUnitId: "",
     templateJSONBusy: "",
     officerAssignmentPending: false,
+    selectionGeneration: 0,
+
+    selectedContext() {
+      return { generation: this.selectionGeneration, mode: this.mode, id: this.selected?.id || "" };
+    },
+
+    selectedContextIsCurrent(context) {
+      return Boolean(
+        context?.id &&
+        context.generation === this.selectionGeneration &&
+        context.mode === this.mode &&
+        context.id === this.selected?.id
+      );
+    },
+
+    applySelectedResponse(response, context) {
+      if (!this.selectedContextIsCurrent(context)) return false;
+      if (response.ok) this.selected = context.mode === "template" ? response.template : response.army;
+      this.syncSelectedListSummary();
+      if (context.mode === "template" && this.selected) this.updateTemplateURL(this.selected.name);
+      return true;
+    },
 
     async initArmies() {
       await Promise.all([this.loadFilters(), this.loadCatalog(), this.loadTemplates(), this.loadArmies()]);
@@ -2321,6 +2391,7 @@ function createArmiesManager() {
       }
 
       const fileLabel = file.name || "selected file";
+      const generation = this.selectionGeneration;
       this.templateJSONBusy = "load";
       this.messages = [];
       try {
@@ -2346,6 +2417,7 @@ function createArmiesManager() {
         }
 
         await this.loadTemplates();
+        if (generation !== this.selectionGeneration) return false;
         await this.selectTemplate(payload.template.id);
         if (this.mode !== "template" || this.selectedId !== payload.template.id) {
           this.messages = [`Imported ${payload.template.name || fileLabel}, but could not select the new template.`];
@@ -2390,33 +2462,40 @@ function createArmiesManager() {
     },
 
     async createTemplate() {
+      const generation = this.selectionGeneration;
       const response = await this.api("/api/army-templates", { method: "POST", body: JSON.stringify({ name: "New Template", targetPoints: 1000 }) });
       await this.loadTemplates();
-      if (response.ok) await this.selectTemplate(response.template.id);
+      if (response.ok && generation === this.selectionGeneration) await this.selectTemplate(response.template.id);
+      if (generation !== this.selectionGeneration && this.selected?.id !== response.template?.id) return;
       this.messages = [...(response.messages || []), ...(response.errors || [])];
     },
 
     async createArmy() {
+      const generation = this.selectionGeneration;
       const response = await this.api("/api/armies", { method: "POST", body: JSON.stringify({ name: "New Army", targetPoints: 1000 }) });
       await this.loadArmies();
-      if (response.ok) await this.selectArmy(response.army.id);
+      if (response.ok && generation === this.selectionGeneration) await this.selectArmy(response.army.id);
+      if (generation !== this.selectionGeneration && this.selected?.id !== response.army?.id) return;
       this.messages = [...(response.messages || []), ...(response.errors || [])];
     },
 
     async createArmyFromSelected() {
       if (!this.selected || this.mode !== "template") return;
+      const context = this.selectedContext();
       const response = await this.api("/api/armies/from-template", {
         method: "POST",
-        body: JSON.stringify({ templateId: this.selected.id, name: this.selected.name }),
+        body: JSON.stringify({ templateId: context.id, name: this.selected.name }),
       });
       await this.loadArmies();
-      if (response.ok) await this.selectArmy(response.army.id);
+      if (response.ok && this.selectedContextIsCurrent(context)) await this.selectArmy(response.army.id);
+      if (!this.selectedContextIsCurrent(context) && this.selected?.id !== response.army?.id) return;
       this.messages = [...(response.messages || []), ...(response.errors || [])];
     },
 
     async selectTemplate(id) {
+      const generation = ++this.selectionGeneration;
       const response = await this.api(`/api/army-templates/${id}`);
-      if (response.ok) {
+      if (response.ok && generation === this.selectionGeneration) {
         this.mode = "template";
         this.selectedId = id;
         this.selected = response.template;
@@ -2426,8 +2505,9 @@ function createArmiesManager() {
     },
 
     async selectArmy(id) {
+      const generation = ++this.selectionGeneration;
       const response = await this.api(`/api/armies/${id}`);
-      if (response.ok) {
+      if (response.ok && generation === this.selectionGeneration) {
         this.mode = "army";
         this.selectedId = id;
         this.selected = response.army;
@@ -2438,15 +2518,14 @@ function createArmiesManager() {
 
     async saveSelectedMeta() {
       if (!this.selected) return;
+      const context = this.selectedContext();
       this.syncSelectedListSummary();
-      const path = this.mode === "template" ? `/api/army-templates/${this.selected.id}` : `/api/armies/${this.selected.id}`;
+      const path = context.mode === "template" ? `/api/army-templates/${context.id}` : `/api/armies/${context.id}`;
       const response = await this.api(path, {
         method: "PATCH",
         body: JSON.stringify({ name: this.selected.name, targetPoints: this.selected.targetPoints }),
       });
-      if (response.ok) this.selected = this.mode === "template" ? response.template : response.army;
-      this.syncSelectedListSummary();
-      if (this.mode === "template") this.updateTemplateURL(this.selected.name);
+      if (!this.applySelectedResponse(response, context)) return;
       await Promise.all([this.loadTemplates(), this.loadArmies()]);
     },
 
@@ -2454,7 +2533,9 @@ function createArmiesManager() {
       if (!this.selected) {
         await this.createTemplate();
       }
-      const path = this.mode === "template" ? `/api/army-templates/${this.selected.id}/units` : `/api/armies/${this.selected.id}/units`;
+      const context = this.selectedContext();
+      if (!context.id) return;
+      const path = context.mode === "template" ? `/api/army-templates/${context.id}/units` : `/api/armies/${context.id}/units`;
       const response = await this.api(path, {
         method: "POST",
         body: JSON.stringify({
@@ -2463,30 +2544,29 @@ function createArmiesManager() {
           miniCount: this.attachmentKind({ catalogUnit: unit }) ? 1 : undefined,
         }),
       });
-      if (response.ok) this.selected = this.mode === "template" ? response.template : response.army;
-      if (this.mode === "template") this.updateTemplateURL(this.selected.name);
+      if (!this.applySelectedResponse(response, context)) return;
       await Promise.all([this.loadTemplates(), this.loadArmies()]);
       this.messages = [...(response.messages || []), ...(response.errors || [])];
     },
 
     async saveLine(line, confirmation = "") {
+      const context = this.selectedContext();
+      if (!context.id) return;
       this.syncSelectedListSummary();
       const path =
-        this.mode === "template"
-          ? `/api/army-templates/${this.selected.id}/units/${line.id}`
-          : `/api/armies/${this.selected.id}/units/${line.id}`;
+        context.mode === "template"
+          ? `/api/army-templates/${context.id}/units/${line.id}`
+          : `/api/armies/${context.id}/units/${line.id}`;
       const response = await this.api(path, {
         method: "PATCH",
         body: JSON.stringify({
-          moniker: this.mode === "template" ? line.defaultMoniker : line.moniker,
+          moniker: context.mode === "template" ? line.defaultMoniker : line.moniker,
           miniCount: line.miniCount,
           currentHealth: line.currentHealth,
           attachedToUnitId: line.attachedToUnitId || null,
         }),
       });
-      if (response.ok) this.selected = this.mode === "template" ? response.template : response.army;
-      this.syncSelectedListSummary();
-      if (this.mode === "template") this.updateTemplateURL(this.selected.name);
+      if (!this.applySelectedResponse(response, context)) return;
       await Promise.all([this.loadTemplates(), this.loadArmies()]);
       this.messages = [...(response.ok && confirmation ? [confirmation] : []), ...(response.messages || []), ...(response.errors || [])];
     },
@@ -2521,13 +2601,14 @@ function createArmiesManager() {
     },
 
     async removeLine(line) {
+      const context = this.selectedContext();
+      if (!context.id) return;
       const path =
-        this.mode === "template"
-          ? `/api/army-templates/${this.selected.id}/units/${line.id}`
-          : `/api/armies/${this.selected.id}/units/${line.id}`;
+        context.mode === "template"
+          ? `/api/army-templates/${context.id}/units/${line.id}`
+          : `/api/armies/${context.id}/units/${line.id}`;
       const response = await this.api(path, { method: "DELETE" });
-      if (response.ok) this.selected = this.mode === "template" ? response.template : response.army;
-      if (this.mode === "template") this.updateTemplateURL(this.selected.name);
+      if (!this.applySelectedResponse(response, context)) return;
       await Promise.all([this.loadTemplates(), this.loadArmies()]);
     },
 
@@ -2596,30 +2677,26 @@ function createArmiesManager() {
     },
 
     async assignOfficer(line, attachedToUnitId, confirmation) {
-      const originMode = this.mode;
-      const originId = this.selected?.id;
-      if (!originId) return;
+      const context = this.selectedContext();
+      if (!context.id) return;
       this.officerAssignmentPending = true;
       try {
         const path =
-          originMode === "template"
-            ? `/api/army-templates/${originId}/units/${line.id}`
-            : `/api/armies/${originId}/units/${line.id}`;
+          context.mode === "template"
+            ? `/api/army-templates/${context.id}/units/${line.id}`
+            : `/api/armies/${context.id}/units/${line.id}`;
         const response = await this.api(path, {
           method: "PATCH",
           body: JSON.stringify({
-            moniker: originMode === "template" ? line.defaultMoniker : line.moniker,
+            moniker: context.mode === "template" ? line.defaultMoniker : line.moniker,
             miniCount: 1,
             currentHealth: line.currentHealth,
             attachedToUnitId,
           }),
         });
-        if (this.mode !== originMode || this.selected?.id !== originId) return;
-        if (response.ok) this.selected = originMode === "template" ? response.template : response.army;
-        this.syncSelectedListSummary();
-        if (originMode === "template" && this.selected) this.updateTemplateURL(this.selected.name);
+        if (!this.applySelectedResponse(response, context)) return;
         await Promise.all([this.loadTemplates(), this.loadArmies()]);
-        if (this.mode !== originMode || this.selected?.id !== originId) return;
+        if (!this.selectedContextIsCurrent(context)) return;
         this.messages = [...(response.ok && confirmation ? [confirmation] : []), ...(response.messages || []), ...(response.errors || [])];
       } finally {
         this.officerAssignmentPending = false;

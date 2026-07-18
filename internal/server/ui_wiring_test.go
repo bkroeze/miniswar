@@ -275,6 +275,8 @@ func TestBrowserJoinAndSeatControlUIWiring(t *testing.T) {
 		`"/api/games/join"`,
 		`"/api/games/session"`,
 		`crypto.getRandomValues(bytes)`,
+		`this.persistPendingJoin(credential, this.joinRedemptionKey)`,
+		`if (isJoinKey && tokenPersisted) this.clearPendingJoin()`,
 		`body: JSON.stringify({ joinKey: credential, redemptionKey: this.joinRedemptionKey })`,
 		"Authorization: `Bearer ${credential}`",
 		`const token = isAccessToken ? credential : response.accessToken`,
@@ -285,6 +287,20 @@ func TestBrowserJoinAndSeatControlUIWiring(t *testing.T) {
 		if !strings.Contains(submitJoin, requirement) {
 			t.Errorf("join/session submission must include %q; source:\n%s", requirement, submitJoin)
 		}
+	}
+	pendingJoin := appMethodSource(t, appJS, "pendingJoin()")
+	for _, requirement := range []string{`sessionStorage.getItem`, `pending.joinKey.startsWith("join_")`, `/^redeem_[a-f0-9]{64}$/`} {
+		if !strings.Contains(pendingJoin, requirement) {
+			t.Errorf("pending join recovery must include %q; source:\n%s", requirement, pendingJoin)
+		}
+	}
+	persistPendingJoin := appMethodSource(t, appJS, "persistPendingJoin(joinKey, redemptionKey)")
+	if !strings.Contains(persistPendingJoin, "sessionStorage.setItem") || !strings.Contains(persistPendingJoin, "JSON.stringify({ joinKey, redemptionKey })") {
+		t.Errorf("pending join persistence must retain both retry secrets; source:\n%s", persistPendingJoin)
+	}
+	openJoin := appMethodSource(t, appJS, "openJoinGame()")
+	if !strings.Contains(openJoin, "const pendingJoin = this.pendingJoin()") || !strings.Contains(openJoin, "this.joinCredential = pendingJoin.joinKey") {
+		t.Errorf("join dialog must restore a pending retry after close or reload; source:\n%s", openJoin)
 	}
 	if strings.Contains(submitJoin, "location") || strings.Contains(submitJoin, "URLSearchParams") {
 		t.Errorf("credentials must never be written to a URL; source:\n%s", submitJoin)
@@ -378,6 +394,12 @@ func TestSpecialRuleUIBehaviorOrdering(t *testing.T) {
 func TestOfficerAssignmentUIBehavior(t *testing.T) {
 	root := repoRoot(t)
 	appJS := mustReadFile(t, filepath.Join(root, "web/static/app.js"))
+	for _, signature := range []string{"async selectTemplate(id)", "async selectArmy(id)"} {
+		source := appMethodSource(t, appJS, signature)
+		if !strings.Contains(source, "const generation = ++this.selectionGeneration") || !strings.Contains(source, "generation === this.selectionGeneration") {
+			t.Errorf("%s must supersede stale selection responses; source:\n%s", signature, source)
+		}
+	}
 
 	eligibleParents := appMethodSource(t, appJS, "attachmentParentOptions(line)")
 	for _, requirement := range []string{
@@ -402,8 +424,19 @@ func TestOfficerAssignmentUIBehavior(t *testing.T) {
 	}
 	assign := appMethodSource(t, appJS, "async assignOfficer(line, attachedToUnitId, confirmation)")
 	if !strings.Contains(assign, "this.officerAssignmentPending = true") || !strings.Contains(assign, "miniCount: 1") || !strings.Contains(assign, "this.officerAssignmentPending = false") ||
-		!strings.Contains(assign, "this.mode !== originMode || this.selected?.id !== originId") {
+		!strings.Contains(assign, "this.applySelectedResponse(response, context)") || !strings.Contains(assign, "this.selectedContextIsCurrent(context)") {
 		t.Errorf("assignOfficer must hold the assignment lock through the authoritative response; source:\n%s", assign)
+	}
+	for _, signature := range []string{
+		"async saveSelectedMeta()",
+		"async addUnit(unit)",
+		"async saveLine(line, confirmation = \"\")",
+		"async removeLine(line)",
+	} {
+		source := appMethodSource(t, appJS, signature)
+		if !strings.Contains(source, "this.selectedContext()") || !strings.Contains(source, "this.applySelectedResponse(response, context)") {
+			t.Errorf("%s must reject stale roster mutation responses; source:\n%s", signature, source)
+		}
 	}
 
 	armiesHTML := mustReadFile(t, filepath.Join(root, "web/templates/armies.html"))

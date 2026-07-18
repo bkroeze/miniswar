@@ -5,12 +5,12 @@ info:
   description: |
     Browser-free API for creating, observing, and playing Miniswar games.
 
-    Every operation against a current game returns an optimistic `stateVersion` and a
-    normalized `decision`. Mutation requests, and preview requests that simulate a
-    mutation, MUST send that exact version as `expectedStateVersion`. The server rejects
-    a missing value as a malformed request and a value that is not the current version
-    with HTTP 409. Clients should then GET the game, inspect its new `decision`, and
-    submit one of the advertised options.
+    Current and historical game-state responses return an optimistic `stateVersion` and
+    a normalized `decision`. Requests that mutate or preview an existing game MUST send
+    that exact version as `expectedStateVersion`. The server rejects a missing value as a
+    malformed request and a value that is not the current version with HTTP 409. Clients
+    should then GET the game, inspect its new `decision`, and submit one of the advertised
+    options.
 servers:
   - url: /
 tags:
@@ -1117,9 +1117,6 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ActionRecord'
-        messages:
-          type: array
-          items: {type: string}
     ErrorResponse:
       type: object
       additionalProperties: false

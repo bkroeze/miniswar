@@ -586,6 +586,21 @@ func TestArenaUnitStatePresentation(t *testing.T) {
 	}
 }
 
+func TestArenaUnitLabelsRemainReadable(t *testing.T) {
+	appJS := mustReadFile(t, filepath.Join(repoRoot(t), "web/static/app.js"))
+	renderArena := appMethodSource(t, appJS, "renderArena()")
+	for _, requirement := range []string{
+		`const labelWidth = Math.min(this.battlemapWidth(), Math.max(72, formationWidth))`,
+		"transform: `translate(${labelAnchorX} ${labelAnchorY}) rotate(${-(unit.facingDeg || 0)})`",
+		`x: Math.max(labelWidth / 2, Math.min(this.battlemapWidth() - labelWidth / 2, desiredLabelWorld.x))`,
+		`y: Math.max(labelHeight / 2, Math.min(this.battlemapHeight() - labelHeight / 2, desiredLabelWorld.y))`,
+	} {
+		if !strings.Contains(renderArena, requirement) {
+			t.Errorf("renderArena is missing readable unit-label behavior %q; source:\n%s", requirement, renderArena)
+		}
+	}
+}
+
 func TestHistoryUsesActionSummaries(t *testing.T) {
 	root := repoRoot(t)
 	appJS := mustReadFile(t, filepath.Join(root, "web/static/app.js"))

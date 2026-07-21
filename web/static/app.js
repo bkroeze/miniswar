@@ -2049,25 +2049,14 @@ function createMiniswarApp() {
           group.appendChild(miniGroup);
         }
         const formationWidth = Math.max(1, bounds.maxX - bounds.minX);
-        const facingRadians = ((unit.facingDeg || 0) * Math.PI) / 180;
-        const labelWidth = formationWidth;
+        const labelWidth = Math.min(this.battlemapWidth(), Math.max(72, formationWidth));
         const labelHeight = captainName ? 26 : 16;
         const labelCenterX = bounds.minX + formationWidth / 2;
         const desiredLabelY = bounds.maxY + 4 + labelHeight / 2;
         const desiredLabelWorld = this.unitWorldPoint(unit, labelCenterX, desiredLabelY);
-        const rotatedHalfLabelWidth = Math.min(
-          Math.abs((labelWidth / 2) * Math.cos(facingRadians)) +
-            Math.abs((labelHeight / 2) * Math.sin(facingRadians)),
-          this.battlemapWidth() / 2,
-        );
-        const rotatedHalfLabelHeight = Math.min(
-          Math.abs((labelWidth / 2) * Math.sin(facingRadians)) +
-            Math.abs((labelHeight / 2) * Math.cos(facingRadians)),
-          this.battlemapHeight() / 2,
-        );
         const clampedLabelWorld = {
-          x: Math.max(rotatedHalfLabelWidth, Math.min(this.battlemapWidth() - rotatedHalfLabelWidth, desiredLabelWorld.x)),
-          y: Math.max(rotatedHalfLabelHeight, Math.min(this.battlemapHeight() - rotatedHalfLabelHeight, desiredLabelWorld.y)),
+          x: Math.max(labelWidth / 2, Math.min(this.battlemapWidth() - labelWidth / 2, desiredLabelWorld.x)),
+          y: Math.max(labelHeight / 2, Math.min(this.battlemapHeight() - labelHeight / 2, desiredLabelWorld.y)),
         };
         const labelCorrection = this.rotatePoint(
           clampedLabelWorld.x - desiredLabelWorld.x,
@@ -2084,7 +2073,7 @@ function createMiniswarApp() {
         ].filter(Boolean).join(", ");
         const label = this.svgElement("g", {
           class: "unit-label",
-          transform: `translate(${labelAnchorX} ${labelAnchorY})`,
+          transform: `translate(${labelAnchorX} ${labelAnchorY}) rotate(${-(unit.facingDeg || 0)})`,
           "aria-hidden": "true",
         });
         const labelTitle = this.svgElement("title");

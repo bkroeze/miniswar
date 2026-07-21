@@ -728,6 +728,11 @@ label {
   opacity: 0.52;
 }
 
+.unit.broken,
+.unit.broken * {
+  pointer-events: none;
+}
+
 .unit-label {
   pointer-events: visiblePainted;
   cursor: pointer;

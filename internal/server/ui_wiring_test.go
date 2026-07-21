@@ -556,7 +556,8 @@ func TestAssignedOfficerGamePresentation(t *testing.T) {
 }
 
 func TestArenaUnitStatePresentation(t *testing.T) {
-	appJS := mustReadFile(t, filepath.Join(repoRoot(t), "web/static/app.js"))
+	root := repoRoot(t)
+	appJS := mustReadFile(t, filepath.Join(root, "web/static/app.js"))
 	status := appMethodSource(t, appJS, "unitFormationStatus(unit)")
 	if !strings.Contains(status, "this.unitActivatedThisRound(unit.id)") || strings.Contains(status, "unitMovedThisRound") {
 		t.Errorf("formation status must represent activation state; source:\n%s", status)
@@ -577,6 +578,11 @@ func TestArenaUnitStatePresentation(t *testing.T) {
 	}
 	if strings.Contains(renderArena, `status.includes("✓") ? "moved"`) {
 		t.Errorf("renderArena must not describe the activation indicator as movement; source:\n%s", renderArena)
+	}
+
+	appCSS := mustReadFile(t, filepath.Join(root, "web/static/app.css"))
+	if !strings.Contains(appCSS, ".unit.broken,\n.unit.broken * {\n  pointer-events: none;") {
+		t.Error("broken units and their descendants must be excluded from SVG hit-testing")
 	}
 }
 

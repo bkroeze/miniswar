@@ -2861,7 +2861,7 @@ func shootingCoverModifier(g *Game, defender Unit, cover string) int {
 }
 
 func (e *Engine) resolveShootingMoraleOnce(g *Game, unit *Unit, tested map[string]bool, conflict ...Unit) (MoraleTestResult, bool) {
-	if tested[unit.ID] {
+	if tested[unit.ID] || activeMiniCount(*unit) == 0 {
 		return MoraleTestResult{}, false
 	}
 	target, modifiers := moraleTargetNumber(*unit, false, true)
@@ -3798,7 +3798,7 @@ func (e *Engine) resolveMoraleTest(g *Game, unit *Unit, cascade bool, conflict .
 }
 
 func (e *Engine) resolveMoraleOnce(g *Game, unit *Unit, cascade bool, tested map[string]bool, conflict ...Unit) (MoraleTestResult, bool) {
-	if tested[unit.ID] {
+	if tested[unit.ID] || activeMiniCount(*unit) == 0 {
 		return MoraleTestResult{}, false
 	}
 	tested[unit.ID] = true

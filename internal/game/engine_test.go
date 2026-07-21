@@ -948,6 +948,24 @@ func TestDestroyedUnitTriggersNearbyFriendlyMoraleCascade(t *testing.T) {
 	}
 }
 
+func TestEliminatedUnitMoraleResolutionIsNoOp(t *testing.T) {
+	engine := NewEngine(43)
+	unit := oneMiniUnit("u1", 1, 100, 100, 0)
+	unit.Minis[0].Removed = true
+	unit.Minis[0].HealthRemaining = 0
+	g := &Game{Round: 1, RandomSeed: 43, Battlemap: Battlemaps()[0], Units: []Unit{unit}}
+
+	tested := map[string]bool{}
+	if morale, ok := engine.resolveMoraleOnce(g, &unit, false, tested); ok || morale.UnitID != "" || tested[unit.ID] {
+		t.Fatalf("eliminated unit combat morale = (%+v, %v), tested=%v; want no-op", morale, ok, tested)
+	}
+
+	tested = map[string]bool{}
+	if morale, ok := engine.resolveShootingMoraleOnce(g, &unit, tested); ok || morale.UnitID != "" || tested[unit.ID] {
+		t.Fatalf("eliminated unit shooting morale = (%+v, %v), tested=%v; want no-op", morale, ok, tested)
+	}
+}
+
 func TestCompleteGameIfNoActivePlayersRemainEndsInDraw(t *testing.T) {
 	g := &Game{
 		Round:             1,

@@ -13,9 +13,6 @@
   --water-fill: rgba(70, 132, 155, 0.34);
   --water-stroke: rgba(35, 91, 116, 0.82);
   --water-ink: #173f50;
-  --champion-fill: #f0d58c;
-  --commander-fill: #cfe2d2;
-  --temporary-officer-fill: #e9dcc2;
   --poisoned-fill: #d6e2bd;
   --officer-penalty-shadow: rgba(163, 63, 54, 0.78);
   --surface-subtle: #eee6d7;
@@ -579,9 +576,38 @@ label {
   fill: var(--water-ink);
 }
 
+.formation-footprint {
+  stroke-width: 1.5;
+  pointer-events: visiblePainted;
+  cursor: pointer;
+}
+
+.formation-footprint.p1 {
+  fill: var(--blue);
+  fill-opacity: 0.16;
+  stroke: var(--blue);
+  stroke-opacity: 0.72;
+}
+
+.formation-footprint.p2 {
+  fill: var(--red);
+  fill-opacity: 0.16;
+  stroke: var(--red);
+  stroke-opacity: 0.72;
+}
+
+.formation-footprint.active {
+  fill-opacity: 0.24;
+}
+
+.formation-footprint.selected {
+  stroke-width: 2.5;
+}
+
 .mini {
-  fill: rgba(255, 255, 255, 0.72);
-  stroke-width: 3;
+  fill: var(--surface);
+  fill-opacity: 0.48;
+  stroke-width: 1;
 }
 
 .mini.p1 {
@@ -593,37 +619,82 @@ label {
 }
 
 .mini.p1.active {
-  fill: rgba(49, 95, 159, 0.18);
+  fill: var(--blue);
+  fill-opacity: 0.12;
 }
 
 .mini.p2.active {
-  fill: rgba(163, 63, 54, 0.18);
+  fill: var(--red);
+  fill-opacity: 0.12;
 }
 
 .mini.selected-unit {
-  stroke-width: 4;
+  stroke-width: 1.5;
 }
 
 .mini.pivot-axis {
-  stroke: #15130f;
-  stroke-width: 5;
+  stroke: var(--ink);
+  stroke-width: 2;
 }
 
-.mini.champion {
-  fill: var(--champion-fill);
+.mini-facing {
+  fill: none;
+  stroke: var(--ink);
+  stroke-opacity: 0.74;
+  stroke-width: 1.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
 }
 
-.mini.commander {
-  fill: var(--commander-fill);
+.mini-role-marker {
+  pointer-events: none;
 }
 
-.mini.current-officer {
-  stroke-width: 4;
+.mini-role-marker.commander,
+.mini-role-marker.champion {
+  stroke: var(--surface);
+  stroke-width: 1;
 }
 
-.mini.temporary-officer {
-  fill: var(--temporary-officer-fill);
-  stroke-dasharray: 3 2;
+.mini-role-marker.commander.p1,
+.mini-role-marker.champion.p1 {
+  fill: var(--blue);
+}
+
+.mini-role-marker.commander.p2,
+.mini-role-marker.champion.p2 {
+  fill: var(--red);
+}
+
+.mini-role-marker.officer {
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.mini-role-marker.officer.p1 {
+  stroke: var(--blue);
+}
+
+.mini-role-marker.officer.p2 {
+  stroke: var(--red);
+}
+
+.mini-role-marker.temporary-officer {
+  font-size: 13px;
+  font-weight: 800;
+  text-anchor: middle;
+  dominant-baseline: central;
+}
+
+.mini-role-marker.temporary-officer.p1 {
+  fill: var(--blue);
+}
+
+.mini-role-marker.temporary-officer.p2 {
+  fill: var(--red);
 }
 
 .unit.poisoned .mini:not(.champion):not(.commander):not(.temporary-officer) {
@@ -650,15 +721,68 @@ label {
   fill: rgba(163, 63, 54, 0.16);
 }
 
-.unit-status-text {
+.unit.broken .formation-footprint,
+.unit.broken .mini,
+.unit.broken .mini-facing,
+.unit.broken .mini-role-marker {
+  opacity: 0.52;
+}
+
+.unit.broken,
+.unit.broken * {
+  pointer-events: none;
+}
+
+.unit-label {
+  pointer-events: visiblePainted;
+  cursor: pointer;
+}
+
+.unit-label-background {
+  fill: var(--surface);
+  fill-opacity: 0.94;
+  stroke: var(--ink);
+  stroke-opacity: 0.2;
+  stroke-width: 0.75;
+}
+
+.unit-label-stripe.p1 {
+  fill: var(--blue);
+}
+
+.unit-label-stripe.p2 {
+  fill: var(--red);
+}
+
+.unit-label-name,
+.unit-label-captain,
+.unit-label-status {
   fill: var(--ink);
-  paint-order: stroke;
-  stroke: #fffdf8;
-  stroke-width: 4px;
+  dominant-baseline: auto;
+}
+
+.unit-label-name {
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.unit-label-captain {
+  fill: var(--muted);
+  font-size: 8.5px;
+}
+
+.unit-label-status {
   font-size: 11px;
   font-weight: 700;
-  pointer-events: none;
-  text-transform: uppercase;
+}
+
+.mini-group:focus-visible {
+  outline: none;
+}
+
+.mini-group:focus-visible .mini {
+  stroke: var(--focus-ring);
+  stroke-width: 2;
 }
 
 .placement-preview {
@@ -666,15 +790,14 @@ label {
   pointer-events: none;
 }
 
-.placement-preview .mini {
+.placement-preview .mini,
+.placement-preview .formation-footprint {
   stroke-dasharray: 5 4;
 }
 
-.mini-text {
-  fill: var(--ink);
-  font-size: 12px;
+.placement-preview .formation-footprint,
+.placement-preview .unit-label {
   pointer-events: none;
-  dominant-baseline: middle;
 }
 
 .arena-control {

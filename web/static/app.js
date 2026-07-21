@@ -1103,12 +1103,27 @@ function createMiniswarApp() {
       };
     },
 
-    miniOfficerMarker(unit, mini) {
-      if (!mini?.isOfficer) return mini?.index;
-      const role = this.miniRoleInfo(unit, mini);
-      if (!role.temporaryOfficer && role.commander) return "C";
-      if (!role.temporaryOfficer && role.champion) return "H";
-      return "O";
+    unitCaptainName(unit) {
+      const officer = this.electedAttachedOfficer(unit);
+      if (!officer) return "";
+      const role = this.miniRoleInfo(unit, officer);
+      if (!role.commander && !role.champion) return "";
+      return String(officer.name || "").trim();
+    },
+
+    unitMovedThisRound(unitId) {
+      return Boolean(this.game?.actionHistory?.some((action) =>
+        action.round === this.game.round &&
+        action.unitId === unitId &&
+        (action.type === "move" ||
+          action.type === "pivot" ||
+          action.type === "about_face" ||
+          action.type === "discorporate")
+      ));
+    },
+
+    unitFormationStatus(unit) {
+      return `${this.unitMovedThisRound(unit.id) ? "✓" : ""}${unit.broken ? "~" : ""}`;
     },
 
     miniRoleInfo(unit, mini) {
@@ -1860,6 +1875,31 @@ function createMiniswarApp() {
       return element;
     },
 
+    fitSvgText(element, fullText, maxWidth, minimumFontSize) {
+      if (!element || maxWidth <= 0) return;
+      element.textContent = fullText;
+      const measuredWidth = element.getComputedTextLength();
+      if (measuredWidth <= maxWidth) return;
+
+      const initialFontSize = Number.parseFloat(getComputedStyle(element).fontSize) || minimumFontSize;
+      const fittedFontSize = Math.max(
+        minimumFontSize,
+        Math.floor((initialFontSize * maxWidth / measuredWidth) * 10) / 10,
+      );
+      element.style.fontSize = `${fittedFontSize}px`;
+      if (element.getComputedTextLength() <= maxWidth) return;
+
+      let low = 0;
+      let high = fullText.length;
+      while (low < high) {
+        const middle = Math.ceil((low + high) / 2);
+        element.textContent = `${fullText.slice(0, middle).trimEnd()}…`;
+        if (element.getComputedTextLength() <= maxWidth) low = middle;
+        else high = middle - 1;
+      }
+      element.textContent = low > 0 ? `${fullText.slice(0, low).trimEnd()}…` : "…";
+    },
+
     renderArena() {
       this.renderTerrain();
       const root = this.$refs.units;
@@ -1873,7 +1913,7 @@ function createMiniswarApp() {
         engagedUnits.add(engagement.attackerUnitId);
         engagedUnits.add(engagement.defenderUnitId);
       }
-      const units = (this.game?.units || []).filter((unit) => unit.placed && !unit.broken && this.unitHasActiveMinis(unit));
+      const units = (this.game?.units || []).filter((unit) => (unit.placed || unit.broken) && this.unitHasActiveMinis(unit));
       if (this.isSetupPhase() && this.placementPreview) {
         const previewUnit = this.currentPlacementUnit();
         if (previewUnit) {
@@ -1889,8 +1929,12 @@ function createMiniswarApp() {
         const isWinner = combatChoice?.winningUnitId === unit.id;
         const isLoser = combatChoice?.losingUnitId === unit.id;
         const tags = this.unitTags(unit);
+        const captainName = this.unitCaptainName(unit);
+        const captainType = this.assignedOfficerProfile(unit)?.type?.toLocaleLowerCase() || "";
+        const status = this.unitFormationStatus(unit);
         const unitClasses = ["unit"];
         if (unit.preview) unitClasses.push("placement-preview");
+        if (unit.broken) unitClasses.push("broken");
         if (isEngaged) unitClasses.push("engaged");
         if (tags.includes("disordered")) unitClasses.push("disordered");
         if (tags.includes("poisoned")) unitClasses.push("poisoned");
@@ -1902,7 +1946,13 @@ function createMiniswarApp() {
         group.setAttribute("data-unit", unit.id);
         group.setAttribute("class", unitClasses.join(" "));
         group.setAttribute("role", "group");
-        group.setAttribute("aria-label", `${unit.name}, player ${unit.playerId}, ${this.unitDetailStatus(unit)}`);
+        const accessibleStatus = [
+          `${unit.name}, player ${unit.playerId}`,
+          captainName ? `${captainType} ${captainName}` : "",
+          this.unitDetailStatus(unit),
+          status.includes("✓") ? "moved" : "",
+        ].filter(Boolean).join(", ");
+        group.setAttribute("aria-label", accessibleStatus);
         if (unit.preview) {
           group.setAttribute("pointer-events", "none");
         }
@@ -1911,11 +1961,27 @@ function createMiniswarApp() {
           void this.selectUnit(unit);
         });
 
+        const bounds = this.localUnitBounds(unit);
+        const formationClasses = ["formation-footprint", `p${unit.playerId}`];
+        if (isActiveUnit || isSelectedForActivation) formationClasses.push("active");
+        if (isSelectedUnit) formationClasses.push("selected");
+        const footprint = this.svgElement("rect", {
+          x: bounds.minX,
+          y: bounds.minY,
+          width: bounds.maxX - bounds.minX,
+          height: bounds.maxY - bounds.minY,
+          rx: 2,
+          class: formationClasses.join(" "),
+          "aria-hidden": "true",
+        });
+        group.appendChild(footprint);
+
         for (const mini of unit.minis) {
           if (mini.removed) continue;
           const role = this.miniRoleInfo(unit, mini);
           const miniGroup = document.createElementNS(ns, "g");
           miniGroup.setAttribute("transform", `translate(${mini.relX} ${mini.relY})`);
+          miniGroup.setAttribute("class", "mini-group");
           miniGroup.setAttribute("role", "button");
           miniGroup.setAttribute("tabindex", "0");
           miniGroup.setAttribute("aria-label", this.miniAccessibleLabel(unit, mini));
@@ -1948,27 +2014,140 @@ function createMiniswarApp() {
           rect.setAttribute("class", classes.join(" "));
           miniGroup.appendChild(rect);
 
-          const text = document.createElementNS(ns, "text");
-          text.setAttribute("x", mini.widthMm / 2);
-          text.setAttribute("y", mini.depthMm / 2 + 4);
-          text.setAttribute("text-anchor", "middle");
-          text.setAttribute("class", "mini-text");
-          text.textContent = this.miniOfficerMarker(unit, mini);
-          miniGroup.appendChild(text);
+          const centerX = mini.widthMm / 2;
+          const centerY = mini.depthMm / 2;
+          const miniSize = Math.min(mini.widthMm, mini.depthMm);
+          const facingHalfWidth = Math.min(2.5, miniSize * 0.1);
+          const facingTipY = Math.min(2, mini.depthMm * 0.08);
+          const facingTailY = facingTipY + Math.min(3, mini.depthMm * 0.12);
+          const facing = this.svgElement("path", {
+            d: `M ${centerX - facingHalfWidth} ${facingTailY} L ${centerX} ${facingTipY} L ${centerX + facingHalfWidth} ${facingTailY}`,
+            class: "mini-facing",
+            "aria-hidden": "true",
+          });
+          miniGroup.appendChild(facing);
+
+          if (role.commander || role.champion) {
+            const markerRadius = Math.min(4, miniSize * 0.16);
+            const diamond = this.svgElement("polygon", {
+              points: `${centerX},${centerY - markerRadius} ${centerX + markerRadius},${centerY} ${centerX},${centerY + markerRadius} ${centerX - markerRadius},${centerY}`,
+              class: `mini-role-marker ${role.commander ? "commander" : "champion"} p${unit.playerId}`,
+              "aria-hidden": "true",
+            });
+            miniGroup.appendChild(diamond);
+          } else if (role.officer) {
+            const markerHalfWidth = Math.min(5, miniSize * 0.2);
+            const markerHeight = Math.min(3, miniSize * 0.12);
+            const officer = this.svgElement("path", {
+              d: `M ${centerX - markerHalfWidth} ${centerY + markerHeight} L ${centerX} ${centerY - markerHeight} L ${centerX + markerHalfWidth} ${centerY + markerHeight}`,
+              class: `mini-role-marker officer p${unit.playerId}`,
+              "aria-hidden": "true",
+            });
+            miniGroup.appendChild(officer);
+          }
           group.appendChild(miniGroup);
         }
-        const status = this.unitStatusText(unit, { isEngaged, isWinner, isLoser });
-        if (status) {
-          const bounds = this.localUnitBounds(unit);
-          const badge = document.createElementNS(ns, "text");
-          badge.setAttribute("x", bounds.minX);
-          badge.setAttribute("y", bounds.minY - 6);
-          badge.setAttribute("class", "unit-status-text");
-          badge.setAttribute("transform", `rotate(${-unit.facingDeg} ${bounds.minX} ${bounds.minY - 6})`);
-          badge.textContent = status;
-          group.appendChild(badge);
+        const formationWidth = Math.max(1, bounds.maxX - bounds.minX);
+        const facingRadians = ((unit.facingDeg || 0) * Math.PI) / 180;
+        const labelWidth = formationWidth;
+        const labelHeight = captainName ? 26 : 16;
+        const labelCenterX = bounds.minX + formationWidth / 2;
+        const desiredLabelY = bounds.maxY + 4 + labelHeight / 2;
+        const desiredLabelWorld = this.unitWorldPoint(unit, labelCenterX, desiredLabelY);
+        const rotatedHalfLabelWidth = Math.min(
+          Math.abs((labelWidth / 2) * Math.cos(facingRadians)) +
+            Math.abs((labelHeight / 2) * Math.sin(facingRadians)),
+          this.battlemapWidth() / 2,
+        );
+        const rotatedHalfLabelHeight = Math.min(
+          Math.abs((labelWidth / 2) * Math.sin(facingRadians)) +
+            Math.abs((labelHeight / 2) * Math.cos(facingRadians)),
+          this.battlemapHeight() / 2,
+        );
+        const clampedLabelWorld = {
+          x: Math.max(rotatedHalfLabelWidth, Math.min(this.battlemapWidth() - rotatedHalfLabelWidth, desiredLabelWorld.x)),
+          y: Math.max(rotatedHalfLabelHeight, Math.min(this.battlemapHeight() - rotatedHalfLabelHeight, desiredLabelWorld.y)),
+        };
+        const labelCorrection = this.rotatePoint(
+          clampedLabelWorld.x - desiredLabelWorld.x,
+          clampedLabelWorld.y - desiredLabelWorld.y,
+          -(unit.facingDeg || 0),
+        );
+        const labelAnchorX = labelCenterX + labelCorrection.x;
+        const labelAnchorY = desiredLabelY + labelCorrection.y;
+        const labelDescription = [
+          unit.name,
+          captainName ? `${captainType} ${captainName}` : "",
+          status.includes("✓") ? "moved" : "",
+          status.includes("~") ? "broken" : "",
+        ].filter(Boolean).join(", ");
+        const label = this.svgElement("g", {
+          class: "unit-label",
+          transform: `translate(${labelAnchorX} ${labelAnchorY})`,
+          "aria-hidden": "true",
+        });
+        const labelTitle = this.svgElement("title");
+        labelTitle.textContent = labelDescription;
+        label.appendChild(labelTitle);
+
+        const labelViewport = this.svgElement("svg", {
+          x: -labelWidth / 2,
+          y: -labelHeight / 2,
+          width: labelWidth,
+          height: labelHeight,
+          viewBox: `0 0 ${labelWidth} ${labelHeight}`,
+          overflow: "hidden",
+        });
+        labelViewport.appendChild(this.svgElement("rect", {
+          width: labelWidth,
+          height: labelHeight,
+          rx: 2,
+          class: "unit-label-background",
+        }));
+        labelViewport.appendChild(this.svgElement("rect", {
+          width: Math.min(3, labelWidth),
+          height: labelHeight,
+          class: `unit-label-stripe p${unit.playerId}`,
+        }));
+
+        const textX = Math.min(6, Math.max(1, labelWidth / 4));
+        const statusReserve = status ? Math.min(13, labelWidth / 3) : 0;
+        const nameWidth = Math.max(1, labelWidth - textX - 3 - statusReserve);
+        const nameText = this.svgElement("text", {
+          x: textX,
+          y: captainName ? 10.5 : 11,
+          class: "unit-label-name",
+        });
+        nameText.textContent = unit.name;
+        labelViewport.appendChild(nameText);
+
+        const captainWidth = Math.max(1, labelWidth - textX - 3);
+        let captainText = null;
+        if (captainName) {
+          captainText = this.svgElement("text", {
+            x: textX,
+            y: 21,
+            class: "unit-label-captain",
+          });
+          captainText.textContent = captainName;
+          labelViewport.appendChild(captainText);
         }
+
+        if (status) {
+          const statusText = this.svgElement("text", {
+            x: labelWidth - 3,
+            y: 11,
+            "text-anchor": "end",
+            class: "unit-label-status",
+          });
+          statusText.textContent = status;
+          labelViewport.appendChild(statusText);
+        }
+        label.appendChild(labelViewport);
+        group.appendChild(label);
         root.appendChild(group);
+        this.fitSvgText(nameText, unit.name, nameWidth, 7);
+        if (captainText) this.fitSvgText(captainText, captainName, captainWidth, 6.5);
       }
       this.renderOverlays();
     },

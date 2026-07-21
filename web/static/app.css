@@ -682,6 +682,21 @@ label {
   stroke: var(--red);
 }
 
+.mini-role-marker.temporary-officer {
+  font-size: 13px;
+  font-weight: 800;
+  text-anchor: middle;
+  dominant-baseline: central;
+}
+
+.mini-role-marker.temporary-officer.p1 {
+  fill: var(--blue);
+}
+
+.mini-role-marker.temporary-officer.p2 {
+  fill: var(--red);
+}
+
 .unit.poisoned .mini:not(.champion):not(.commander):not(.temporary-officer) {
   fill: var(--poisoned-fill);
 }

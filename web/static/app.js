@@ -1111,19 +1111,8 @@ function createMiniswarApp() {
       return String(officer.name || "").trim();
     },
 
-    unitMovedThisRound(unitId) {
-      return Boolean(this.game?.actionHistory?.some((action) =>
-        action.round === this.game.round &&
-        action.unitId === unitId &&
-        (action.type === "move" ||
-          action.type === "pivot" ||
-          action.type === "about_face" ||
-          action.type === "discorporate")
-      ));
-    },
-
     unitFormationStatus(unit) {
-      return `${this.unitMovedThisRound(unit.id) ? "✓" : ""}${unit.broken ? "~" : ""}`;
+      return `${this.unitActivatedThisRound(unit.id) ? "✓" : ""}${unit.broken ? "~" : ""}`;
     },
 
     miniRoleInfo(unit, mini) {
@@ -1950,16 +1939,18 @@ function createMiniswarApp() {
           `${unit.name}, player ${unit.playerId}`,
           captainName ? `${captainType} ${captainName}` : "",
           this.unitDetailStatus(unit),
-          status.includes("✓") ? "moved" : "",
+          status.includes("✓") ? "activated" : "",
         ].filter(Boolean).join(", ");
         group.setAttribute("aria-label", accessibleStatus);
-        if (unit.preview) {
+        const isInteractive = !unit.preview && !unit.broken;
+        if (!isInteractive) {
           group.setAttribute("pointer-events", "none");
         }
-        group.addEventListener("click", () => {
-          if (unit.preview) return;
-          void this.selectUnit(unit);
-        });
+        if (isInteractive) {
+          group.addEventListener("click", () => {
+            void this.selectUnit(unit);
+          });
+        }
 
         const bounds = this.localUnitBounds(unit);
         const formationClasses = ["formation-footprint", `p${unit.playerId}`];
@@ -1982,20 +1973,21 @@ function createMiniswarApp() {
           const miniGroup = document.createElementNS(ns, "g");
           miniGroup.setAttribute("transform", `translate(${mini.relX} ${mini.relY})`);
           miniGroup.setAttribute("class", "mini-group");
-          miniGroup.setAttribute("role", "button");
-          miniGroup.setAttribute("tabindex", "0");
           miniGroup.setAttribute("aria-label", this.miniAccessibleLabel(unit, mini));
-          const select = (event) => {
-            if (unit.preview) return;
-            event.stopPropagation();
-            void this.selectMini(unit, mini);
-          };
-          miniGroup.addEventListener("click", select);
-          miniGroup.addEventListener("keydown", (event) => {
-            if (event.key !== "Enter" && event.key !== " ") return;
-            event.preventDefault();
-            select(event);
-          });
+          if (isInteractive) {
+            miniGroup.setAttribute("role", "button");
+            miniGroup.setAttribute("tabindex", "0");
+            const select = (event) => {
+              event.stopPropagation();
+              void this.selectMini(unit, mini);
+            };
+            miniGroup.addEventListener("click", select);
+            miniGroup.addEventListener("keydown", (event) => {
+              if (event.key !== "Enter" && event.key !== " ") return;
+              event.preventDefault();
+              select(event);
+            });
+          }
           const title = document.createElementNS(ns, "title");
           title.textContent = this.miniAccessibleLabel(unit, mini);
           miniGroup.appendChild(title);
@@ -2027,7 +2019,16 @@ function createMiniswarApp() {
           });
           miniGroup.appendChild(facing);
 
-          if (role.commander || role.champion) {
+          if (role.temporaryOfficer) {
+            const temporaryOfficer = this.svgElement("text", {
+              x: centerX,
+              y: centerY,
+              class: `mini-role-marker temporary-officer p${unit.playerId}`,
+              "aria-hidden": "true",
+            });
+            temporaryOfficer.textContent = "+";
+            miniGroup.appendChild(temporaryOfficer);
+          } else if (role.commander || role.champion) {
             const markerRadius = Math.min(4, miniSize * 0.16);
             const diamond = this.svgElement("polygon", {
               points: `${centerX},${centerY - markerRadius} ${centerX + markerRadius},${centerY} ${centerX},${centerY + markerRadius} ${centerX - markerRadius},${centerY}`,
@@ -2078,7 +2079,7 @@ function createMiniswarApp() {
         const labelDescription = [
           unit.name,
           captainName ? `${captainType} ${captainName}` : "",
-          status.includes("✓") ? "moved" : "",
+          status.includes("✓") ? "activated" : "",
           status.includes("~") ? "broken" : "",
         ].filter(Boolean).join(", ");
         const label = this.svgElement("g", {
@@ -2369,14 +2370,6 @@ function createMiniswarApp() {
 
     isEngagedUnit(unitId) {
       return Boolean((this.game?.engagements || []).some((engagement) => engagement.active && (engagement.attackerUnitId === unitId || engagement.defenderUnitId === unitId)));
-    },
-
-    unitStatusText(unit, state = {}) {
-      const parts = this.unitTags(unit).map((tag) => (tag === "dead-officer penalty" ? "officer -1 die" : tag));
-      if (state.isEngaged ?? this.isEngagedUnit(unit.id)) parts.push("engaged");
-      if (state.isWinner ?? this.pendingCombatChoice()?.winningUnitId === unit.id) parts.push("winner");
-      if (state.isLoser ?? this.pendingCombatChoice()?.losingUnitId === unit.id) parts.push("pushed");
-      return [...new Set(parts)].join(" / ");
     },
 
     localUnitBounds(unit) {

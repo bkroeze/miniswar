@@ -70,7 +70,7 @@ func TestSpecialRuleUIBindings(t *testing.T) {
 			`miniCount: this.attachmentKind({ catalogUnit: unit }) ? 1 : undefined`,
 			`miniCount: 1`,
 			`this.effectiveActivationNumber(unit)`,
-			`this.miniOfficerMarker(unit, mini)`,
+			`temporaryOfficer.textContent = "+"`,
 			`action?.actionTargets`,
 			`target.canUseIndirect`,
 			`candidate.catalogUnit?.race || candidate.catalogUnit?.nation`,
@@ -536,12 +536,12 @@ func TestAssignedOfficerGamePresentation(t *testing.T) {
 		t.Errorf("effective activation must prefer the assigned officer and then fall back to the base unit; source:\n%s", effective)
 	}
 
-	marker := appMethodSource(t, appJS, "miniOfficerMarker(unit, mini)")
-	commander := strings.Index(marker, `return "C"`)
-	champion := strings.Index(marker, `return "H"`)
-	ordinary := strings.Index(marker, `return "O"`)
-	if commander < 0 || champion < commander || ordinary < champion {
-		t.Errorf("SVG marker precedence must be Commander, Champion, then ordinary officer; source:\n%s", marker)
+	renderArena := appMethodSource(t, appJS, "renderArena()")
+	temporary := strings.Index(renderArena, "if (role.temporaryOfficer)")
+	commander := strings.Index(renderArena, "else if (role.commander || role.champion)")
+	officer := strings.Index(renderArena, "else if (role.officer)")
+	if temporary < 0 || commander < temporary || officer < commander || !strings.Contains(renderArena[temporary:commander], `temporaryOfficer.textContent = "+"`) {
+		t.Errorf("SVG marker precedence must be temporary officer, Commander or Champion, then ordinary officer; source:\n%s", renderArena)
 	}
 
 	indexHTML := mustReadFile(t, filepath.Join(root, "web/templates/index.html"))
@@ -552,6 +552,31 @@ func TestAssignedOfficerGamePresentation(t *testing.T) {
 	}
 	if strings.Contains(indexHTML, `class="mini-profiles"`) {
 		t.Error("compact mini profiles must be replaced by the assigned officer statblock")
+	}
+}
+
+func TestArenaUnitStatePresentation(t *testing.T) {
+	appJS := mustReadFile(t, filepath.Join(repoRoot(t), "web/static/app.js"))
+	status := appMethodSource(t, appJS, "unitFormationStatus(unit)")
+	if !strings.Contains(status, "this.unitActivatedThisRound(unit.id)") || strings.Contains(status, "unitMovedThisRound") {
+		t.Errorf("formation status must represent activation state; source:\n%s", status)
+	}
+
+	renderArena := appMethodSource(t, appJS, "renderArena()")
+	for _, requirement := range []string{
+		`const isInteractive = !unit.preview && !unit.broken`,
+		`if (!isInteractive) {`,
+		`group.setAttribute("pointer-events", "none")`,
+		"if (isInteractive) {\n          group.addEventListener",
+		"if (isInteractive) {\n            miniGroup.setAttribute(\"role\", \"button\")",
+		`status.includes("✓") ? "activated" : ""`,
+	} {
+		if !strings.Contains(renderArena, requirement) {
+			t.Errorf("renderArena is missing unit-state behavior %q; source:\n%s", requirement, renderArena)
+		}
+	}
+	if strings.Contains(renderArena, `status.includes("✓") ? "moved"`) {
+		t.Errorf("renderArena must not describe the activation indicator as movement; source:\n%s", renderArena)
 	}
 }
 

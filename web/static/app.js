@@ -10,6 +10,7 @@ function createMiniswarApp() {
     messages: [],
     placementPreview: null,
     setupSidebarCollapsed: false,
+    sidebarSections: { details: true, feedback: true, history: true },
     newGameConfigOpen: false,
     remoteJoinKeysOpen: false,
     remoteJoinKeys: [],
@@ -67,6 +68,11 @@ function createMiniswarApp() {
 
     toggleSetupSidebar() {
       this.setupSidebarCollapsed = !this.setupSidebarCollapsed;
+    },
+
+    toggleSidebarSection(section) {
+      if (!Object.prototype.hasOwnProperty.call(this.sidebarSections, section)) return;
+      this.sidebarSections[section] = !this.sidebarSections[section];
     },
 
     async initGame() {

@@ -63,7 +63,13 @@
       </button>
       <div id="setup-sidebar-body" class="setup-body" x-show="!setupSidebarCollapsed">
         <section class="details-panel">
-          <h2>Details</h2>
+          <h2>
+            <button class="section-title-toggle" type="button" @click="toggleSidebarSection('details')" :aria-expanded="sidebarSections.details.toString()" :aria-label="`${sidebarSections.details ? 'Collapse' : 'Expand'} Details`" aria-controls="details-section-body">
+              <span aria-hidden="true" x-text="sidebarSections.details ? '▾' : '▸'"></span>
+              <span>Details</span>
+            </button>
+          </h2>
+          <div id="details-section-body" class="collapsible-section-body" x-show="sidebarSections.details">
           <template x-if="!detailUnit()">
             <div class="detail-empty">
               <p x-text="detailInstructions()"></p>
@@ -157,6 +163,7 @@
               </template>
             </article>
           </template>
+          </div>
         </section>
         <section class="combat-choice pending-choice" x-show="pendingChoice() && canControlPlayer(pendingChoice()?.playerId ?? pendingChoice()?.player)" x-cloak aria-live="assertive">
           <h2 x-text="pendingChoice()?.prompt || 'Choice required'"></h2>
@@ -230,44 +237,68 @@
           </div>
         </section>
         <section class="feedback-panel" x-show="!showLanding()">
-          <h2>Feedback</h2>
-          <ol class="messages">
+          <h2>
+            <button class="section-title-toggle" type="button" @click="toggleSidebarSection('feedback')" :aria-expanded="sidebarSections.feedback.toString()" :aria-label="`${sidebarSections.feedback ? 'Collapse' : 'Expand'} Feedback`" aria-controls="feedback-section-body">
+              <span aria-hidden="true" x-text="sidebarSections.feedback ? '▾' : '▸'"></span>
+              <span>Feedback</span>
+            </button>
+          </h2>
+          <ol id="feedback-section-body" class="messages collapsible-section-body" x-show="sidebarSections.feedback">
             <template x-for="message in messages" :key="message">
               <li x-text="message"></li>
             </template>
           </ol>
         </section>
-        <section class="history-panel" x-show="game">
+        <section class="history-panel" x-show="game" :class="{ 'is-expanded': sidebarSections.history }">
           <div class="history-header">
-            <div>
-              <h2>History</h2>
-              <p class="history-position" aria-live="polite" x-text="`Viewing step ${viewStep} of ${currentStep}`"></p>
-            </div>
-            <button type="button" x-show="canForkViewedStep()" @click="forkHere()" :disabled="forkLoading || historyStepLoading" x-text="forkLoading ? 'Forking…' : 'Fork here'"></button>
+            <h2>
+              <button class="section-title-toggle" type="button" @click="toggleSidebarSection('history')" :aria-expanded="sidebarSections.history.toString()" :aria-label="`${sidebarSections.history ? 'Collapse' : 'Expand'} History`" aria-controls="history-section-body">
+                <span aria-hidden="true" x-text="sidebarSections.history ? '▾' : '▸'"></span>
+                <span>History</span>
+              </button>
+            </h2>
+            <button type="button" x-show="sidebarSections.history && canForkViewedStep()" @click="forkHere()" :disabled="forkLoading || historyStepLoading" x-text="forkLoading ? 'Forking…' : 'Fork here'"></button>
           </div>
-          <fieldset class="history-step-list" :disabled="historyStepLoading">
-            <legend>View game at a step</legend>
-            <ol class="history">
-              <li :class="{ 'is-viewed': viewStep === 0 }" :aria-current="viewStep === 0 ? 'step' : null">
-                <input id="history-step-0" type="radio" name="history-step" value="0" :checked="viewStep === 0" @change="viewGameStep(0)">
-                <div class="history-entry">
-                  <label for="history-step-0"><strong>Step 0: Initial state</strong></label>
-                  <p class="history-summary">Game setup before the first action.</p>
-                  <a class="history-parent-link" x-show="game?.parentGameId && Number(game?.forkStep) === 0" :href="parentGameURL()">Parent game at fork point</a>
-                </div>
-              </li>
-              <template x-for="(action, actionOffset) in timeline" :key="`${action.index}-${action.createdAt || actionOffset}`">
-                <li :class="{ 'is-viewed': viewStep === timelineStep(action, actionOffset) }" :aria-current="viewStep === timelineStep(action, actionOffset) ? 'step' : null">
-                  <input :id="`history-step-${timelineStep(action, actionOffset)}`" type="radio" name="history-step" :value="timelineStep(action, actionOffset)" :checked="viewStep === timelineStep(action, actionOffset)" @change="viewGameStep(timelineStep(action, actionOffset))">
+          <div id="history-section-body" class="history-body collapsible-section-body" x-show="sidebarSections.history">
+            <div class="history-vcr" role="group" aria-label="History step navigation">
+              <button type="button" @click="viewGameStep(0)" :disabled="forkLoading || historyStepLoading || viewStep <= 0" aria-label="Rewind to beginning" title="Rewind to beginning">
+                <span aria-hidden="true">⏮</span>
+              </button>
+              <button type="button" @click="viewGameStep(viewStep - 1)" :disabled="forkLoading || historyStepLoading || viewStep <= 0" aria-label="Rewind one step" title="Rewind one step">
+                <span aria-hidden="true">◀</span>
+              </button>
+              <output class="history-current-step" aria-live="polite" x-text="`Step ${viewStep} of ${currentStep}`"></output>
+              <button type="button" @click="viewGameStep(viewStep + 1)" :disabled="forkLoading || historyStepLoading || viewStep >= currentStep" aria-label="Forward one step" title="Forward one step">
+                <span aria-hidden="true">▶</span>
+              </button>
+              <button type="button" @click="viewGameStep(currentStep)" :disabled="forkLoading || historyStepLoading || viewStep >= currentStep" aria-label="Forward to latest step" title="Forward to latest step">
+                <span aria-hidden="true">⏭</span>
+              </button>
+            </div>
+            <fieldset class="history-step-list" :disabled="forkLoading || historyStepLoading">
+              <legend>View game at a step</legend>
+              <ol class="history">
+                <li :class="{ 'is-viewed': viewStep === 0 }" :aria-current="viewStep === 0 ? 'step' : null">
+                  <input id="history-step-0" type="radio" name="history-step" value="0" :checked="viewStep === 0" @change="viewGameStep(0)">
                   <div class="history-entry">
-                    <label :for="`history-step-${timelineStep(action, actionOffset)}`"><strong x-text="actionHistoryTitle(action, timelineStep(action, actionOffset))"></strong></label>
-                    <p class="history-summary" x-text="actionHistoryDetail(action)"></p>
-                    <a class="history-parent-link" x-show="game?.parentGameId && Number(game?.forkStep) === timelineStep(action, actionOffset)" :href="parentGameURL()">Parent game at fork point</a>
+                    <label for="history-step-0"><strong>Step 0: Initial state</strong></label>
+                    <p class="history-summary">Game setup before the first action.</p>
+                    <a class="history-parent-link" x-show="game?.parentGameId && Number(game?.forkStep) === 0" :href="parentGameURL()">Parent game at fork point</a>
                   </div>
                 </li>
-              </template>
-            </ol>
-          </fieldset>
+                <template x-for="(action, actionOffset) in timeline" :key="`${action.index}-${action.createdAt || actionOffset}`">
+                  <li :class="{ 'is-viewed': viewStep === timelineStep(action, actionOffset) }" :aria-current="viewStep === timelineStep(action, actionOffset) ? 'step' : null">
+                    <input :id="`history-step-${timelineStep(action, actionOffset)}`" type="radio" name="history-step" :value="timelineStep(action, actionOffset)" :checked="viewStep === timelineStep(action, actionOffset)" @change="viewGameStep(timelineStep(action, actionOffset))">
+                    <div class="history-entry">
+                      <label :for="`history-step-${timelineStep(action, actionOffset)}`"><strong x-text="actionHistoryTitle(action, timelineStep(action, actionOffset))"></strong></label>
+                      <p class="history-summary" x-text="actionHistoryDetail(action)"></p>
+                      <a class="history-parent-link" x-show="game?.parentGameId && Number(game?.forkStep) === timelineStep(action, actionOffset)" :href="parentGameURL()">Parent game at fork point</a>
+                    </div>
+                  </li>
+                </template>
+              </ol>
+            </fieldset>
+          </div>
         </section>
       </div>
     </section>

@@ -531,6 +531,43 @@ func TestBrowserHistoryPansAndForksExplicitly(t *testing.T) {
 	}
 }
 
+func TestHistoryVCRAndSidebarDisclosuresAreWired(t *testing.T) {
+	root := repoRoot(t)
+	appJS := mustReadFile(t, filepath.Join(root, "web/static/app.js"))
+	if !strings.Contains(appJS, "sidebarSections: { details: true, feedback: true, history: true }") {
+		t.Fatal("sidebar disclosure state must initialize each requested section as expanded")
+	}
+	toggle := appMethodSource(t, appJS, "toggleSidebarSection(section)")
+	if !strings.Contains(toggle, "this.sidebarSections[section] = !this.sidebarSections[section]") {
+		t.Errorf("toggleSidebarSection must invert the requested disclosure; source:\n%s", toggle)
+	}
+
+	indexHTML := mustReadFile(t, filepath.Join(root, "web/templates/index.html"))
+	for _, section := range []string{"details", "feedback", "history"} {
+		for _, requirement := range []string{
+			`@click="toggleSidebarSection('` + section + `')"`,
+			`aria-controls="` + section + `-section-body"`,
+			`x-show="sidebarSections.` + section + `"`,
+		} {
+			if !strings.Contains(indexHTML, requirement) {
+				t.Errorf("%s disclosure is missing %q", section, requirement)
+			}
+		}
+	}
+	for _, requirement := range []string{
+		`@click="viewGameStep(0)"`,
+		`@click="viewGameStep(viewStep - 1)"`,
+		"x-text=\"`Step ${viewStep} of ${currentStep}`\"",
+		`@click="viewGameStep(viewStep + 1)"`,
+		`@click="viewGameStep(currentStep)"`,
+		`:disabled="forkLoading || historyStepLoading`,
+	} {
+		if !strings.Contains(indexHTML, requirement) {
+			t.Errorf("history VCR controls are missing %q", requirement)
+		}
+	}
+}
+
 func TestAssignedOfficerGamePresentation(t *testing.T) {
 	root := repoRoot(t)
 	appJS := mustReadFile(t, filepath.Join(root, "web/static/app.js"))

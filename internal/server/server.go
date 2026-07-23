@@ -25,6 +25,7 @@ type Server struct {
 	events         *gameEventHub
 	indexTmpl      *template.Template
 	armiesTmpl     *template.Template
+	gamesTmpl      *template.Template
 	battlemapsTmpl *template.Template
 	startedAt      time.Time
 	adminToken     string
@@ -47,6 +48,7 @@ func New(store *store.Store, engine *game.Engine) *Server {
 		engine:         engine,
 		events:         newGameEventHub(),
 		indexTmpl:      template.Must(template.ParseFiles(projectPath("web/templates/index.html"))),
+		gamesTmpl:      template.Must(template.ParseFiles(projectPath("web/templates/games.html"))),
 		armiesTmpl:     template.Must(template.ParseFiles(projectPath("web/templates/armies.html"))),
 		battlemapsTmpl: template.Must(template.ParseFiles(projectPath("web/templates/battlemaps.html"))),
 		startedAt:      time.Now(),
@@ -70,6 +72,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /", s.index)
 	mux.HandleFunc("GET /games/{id}", s.index)
 	mux.HandleFunc("GET /games/{id}/steps/{step}", s.index)
+	mux.HandleFunc("GET /games", s.gamesPage)
 	mux.HandleFunc("GET /armies", s.armiesPage)
 	mux.HandleFunc("GET /battlemaps", s.battlemapsPage)
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.Dir("web/static"))))
@@ -104,6 +107,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/games", s.listGames)
 	mux.HandleFunc("GET /api/games/{id}", s.getGame)
 	mux.HandleFunc("GET /api/games/{id}/steps/{step}", s.getGameStep)
+	mux.HandleFunc("POST /api/games/{id}/fork", s.forkGame)
 	mux.HandleFunc("POST /api/games/{id}/placements", s.placeUnit)
 	mux.HandleFunc("POST /api/games/{id}/activate", s.activate)
 	mux.HandleFunc("POST /api/games/{id}/actions", s.action)
@@ -128,6 +132,15 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = s.indexTmpl.Execute(w, indexPageData{
+		Version:      version.Display(),
+		AssetVersion: strconv.FormatInt(s.startedAt.UnixNano(), 10),
+	})
+}
+
+func (s *Server) gamesPage(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = s.gamesTmpl.Execute(w, indexPageData{
 		Version:      version.Display(),
 		AssetVersion: strconv.FormatInt(s.startedAt.UnixNano(), 10),
 	})
@@ -746,6 +759,9 @@ func gameResponse(g *game.Game, action *game.ActionRecord, roll []int, messages 
 		LegalActions:       game.LegalActions(g),
 		LegalActionDetails: game.LegalActionDetails(g),
 		Messages:           messages,
+		Timeline:           g.ActionHistory,
+		CurrentStep:        len(g.ActionHistory),
+		ViewStep:           len(g.ActionHistory),
 	}
 }
 

@@ -17,7 +17,7 @@
     <div class="topbar-actions">
       <a class="button-link" href="/armies">Armies</a>
       <a class="button-link" href="/battlemaps">Battlemaps</a>
-      <button type="button" @click="showLoadGames()">Load Game</button>
+      <a class="button-link" href="/games">Load Game</a>
       <button type="button" @click="showNewGameConfig()">New Game</button>
     </div>
   </header>
@@ -25,7 +25,7 @@
   <main class="landing-page" x-show="showLanding()" x-cloak>
     <section class="landing-copy" aria-labelledby="landing-title">
       <h1 id="landing-title">Miniswar</h1>
-      <p>Run tabletop fights on SVG battlemaps with rewindable state, structured feedback, and automation-ready actions.</p>
+      <p>Run tabletop fights on SVG battlemaps with forkable history, structured feedback, and automation-ready actions.</p>
       <div class="landing-actions">
         <button class="landing-action primary" type="button" @click="openJoinGame()" x-ref="joinGameTrigger" aria-haspopup="dialog">
           <span class="landing-action-button">Join Game</span>
@@ -39,10 +39,10 @@
           <span class="landing-action-button">Battlemaps</span>
           <span>Create or edit the maps and terrain used by new games.</span>
         </a>
-        <button class="landing-action" type="button" @click="showLoadGames()">
+        <a class="landing-action" href="/games">
           <span class="landing-action-button">Load Game</span>
-          <span>Resume a saved fight with its action history and snapshots intact.</span>
-        </button>
+          <span>Resume a saved fight with its action history and shared steps intact.</span>
+        </a>
         <button class="landing-action" type="button" @click="showNewGameConfig()">
           <span class="landing-action-button">New Game</span>
           <span>Start a new game from an existing battlemap and chosen armies.</span>
@@ -238,18 +238,36 @@
           </ol>
         </section>
         <section class="history-panel" x-show="game">
-          <h2>History</h2>
-          <ol class="history">
-            <template x-for="action in game?.actionHistory || []" :key="action.index">
-              <li>
-                <button type="button" @click="rewind(action.index)" :disabled="isReadOnlyGame() || hasPendingChoice()">rewind</button>
+          <div class="history-header">
+            <div>
+              <h2>History</h2>
+              <p class="history-position" aria-live="polite" x-text="`Viewing step ${viewStep} of ${currentStep}`"></p>
+            </div>
+            <button type="button" x-show="canForkViewedStep()" @click="forkHere()" :disabled="forkLoading || historyStepLoading" x-text="forkLoading ? 'Forking…' : 'Fork here'"></button>
+          </div>
+          <fieldset class="history-step-list" :disabled="historyStepLoading">
+            <legend>View game at a step</legend>
+            <ol class="history">
+              <li :class="{ 'is-viewed': viewStep === 0 }" :aria-current="viewStep === 0 ? 'step' : null">
+                <input id="history-step-0" type="radio" name="history-step" value="0" :checked="viewStep === 0" @change="viewGameStep(0)">
                 <div class="history-entry">
-                  <strong x-text="actionHistoryTitle(action)"></strong>
-                  <p class="history-summary" x-show="actionHistoryDetail(action)" x-text="actionHistoryDetail(action)"></p>
+                  <label for="history-step-0"><strong>Step 0: Initial state</strong></label>
+                  <p class="history-summary">Game setup before the first action.</p>
+                  <a class="history-parent-link" x-show="game?.parentGameId && Number(game?.forkStep) === 0" :href="parentGameURL()">Parent game at fork point</a>
                 </div>
               </li>
-            </template>
-          </ol>
+              <template x-for="(action, actionOffset) in timeline" :key="`${action.index}-${action.createdAt || actionOffset}`">
+                <li :class="{ 'is-viewed': viewStep === timelineStep(action, actionOffset) }" :aria-current="viewStep === timelineStep(action, actionOffset) ? 'step' : null">
+                  <input :id="`history-step-${timelineStep(action, actionOffset)}`" type="radio" name="history-step" :value="timelineStep(action, actionOffset)" :checked="viewStep === timelineStep(action, actionOffset)" @change="viewGameStep(timelineStep(action, actionOffset))">
+                  <div class="history-entry">
+                    <label :for="`history-step-${timelineStep(action, actionOffset)}`"><strong x-text="actionHistoryTitle(action, timelineStep(action, actionOffset))"></strong></label>
+                    <p class="history-summary" x-text="actionHistoryDetail(action)"></p>
+                    <a class="history-parent-link" x-show="game?.parentGameId && Number(game?.forkStep) === timelineStep(action, actionOffset)" :href="parentGameURL()">Parent game at fork point</a>
+                  </div>
+                </li>
+              </template>
+            </ol>
+          </fieldset>
         </section>
       </div>
     </section>
@@ -454,42 +472,6 @@
     </section>
   </div>
 
-  <div class="modal-backdrop" x-show="loadGamesOpen" @click.self="closeLoadGames()" x-cloak>
-    <section class="modal" role="dialog" aria-modal="true" aria-labelledby="load-game-title">
-      <div class="modal-header">
-        <h2 id="load-game-title">Load Game</h2>
-        <button type="button" @click="closeLoadGames()" aria-label="Close load game">Close</button>
-      </div>
-      <p class="modal-status" x-show="savedGamesLoading">Loading saved games...</p>
-      <p class="modal-status" x-show="!savedGamesLoading && savedGames.length === 0">No saved games found.</p>
-      <table class="games-table" x-show="!savedGamesLoading && savedGames.length > 0">
-        <thead>
-          <tr>
-            <th>Date</th>
-            <th>Map</th>
-            <th>State</th>
-            <th>Actions / Entries</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          <template x-for="saved in savedGames" :key="saved.id">
-            <tr>
-              <td>
-                <span x-text="formatDate(saved.updatedAt)"></span>
-              </td>
-              <td x-text="saved.battlemap || saved.battlemapId"></td>
-              <td x-text="`Round ${saved.round}, ${saved.phase}`"></td>
-              <td x-text="`${saved.actionCount} / ${saved.snapshotCount}`"></td>
-              <td>
-                <a class="button-link" :href="savedGameURL(saved)">Open</a>
-              </td>
-            </tr>
-          </template>
-        </tbody>
-      </table>
-    </section>
-  </div>
 
 </body>
 </html>

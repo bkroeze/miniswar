@@ -150,6 +150,38 @@ func TestAllHumanGameRemainsAuthless(t *testing.T) {
 	decodePlayerAccessResponse(t, rawRequest(srv, http.MethodPost, "/api/games/"+created.Game.ID+"/placements", body), http.StatusOK)
 }
 
+func TestProtectedForkAcceptsInheritedSeatTokenAndSessionFollowsDescendant(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "fork-access.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	handler := New(st, game.NewEngine(1)).Routes()
+	createBody := `{"player1Control":"human","player2Control":"remote","player1":{"baseWidthMm":25,"baseDepthMm":25,"count":5},"player2":{"baseWidthMm":25,"baseDepthMm":25,"count":5}}`
+	created := decodePlayerAccessResponse(t, rawRequest(handler, http.MethodPost, "/api/games", createBody), http.StatusCreated)
+	creator := playerCredential(t, created.PlayerAccess, 1)
+	forkBody := fmt.Sprintf(`{"expectedStateVersion":%d,"step":0}`, created.StateVersion)
+
+	assertJSONError(t, bearerRequest(handler, http.MethodPost, "/api/games/"+created.Game.ID+"/fork", forkBody, ""), http.StatusUnauthorized, "valid bearer access token required for game")
+	assertJSONError(t, bearerRequest(handler, http.MethodPost, "/api/games/"+created.Game.ID+"/fork", forkBody, "invalid"), http.StatusUnauthorized, "valid bearer access token required for game")
+
+	first := decodePlayerAccessResponse(t, bearerRequest(handler, http.MethodPost, "/api/games/"+created.Game.ID+"/fork", forkBody, creator.AccessToken), http.StatusCreated)
+	if !first.AccessRequired || first.Game.ParentGameID != created.Game.ID {
+		t.Fatalf("protected fork response = %#v", first)
+	}
+	secondBody := fmt.Sprintf(`{"expectedStateVersion":%d,"step":0}`, first.StateVersion)
+	second := decodePlayerAccessResponse(t, bearerRequest(handler, http.MethodPost, "/api/games/"+first.Game.ID+"/fork", secondBody, creator.AccessToken), http.StatusCreated)
+	if !second.AccessRequired || second.Game.ParentGameID != first.Game.ID {
+		t.Fatalf("descendant fork response = %#v", second)
+	}
+
+	session := decodePlayerAccessResponse(t, bearerRequest(handler, http.MethodGet, "/api/games/session", "", creator.AccessToken), http.StatusOK)
+	if session.PlayerID != 1 || session.Game == nil || session.Game.ID != second.Game.ID || !session.AccessRequired {
+		t.Fatalf("descendant session response = %#v", session)
+	}
+}
+
 func TestCreateGameRejectsInvalidPlayerControlWithoutPersisting(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "test.sqlite"))
 	if err != nil {

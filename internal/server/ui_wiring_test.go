@@ -16,6 +16,7 @@ func TestUITemplateEventHandlersReferenceImplementedAppMethods(t *testing.T) {
 
 	templatePaths := []string{
 		"web/templates/index.html",
+		"web/templates/games.html",
 		"web/templates/battlemaps.html",
 		"web/templates/armies.html",
 	}
@@ -330,14 +331,14 @@ func TestBrowserJoinAndSeatControlUIWiring(t *testing.T) {
 		t.Errorf("seat scoping must restore persisted tokens on reload; source:\n%s", playerToken)
 	}
 
-	setGameFromResponse := appMethodSource(t, appJS, "async setGameFromResponse(response, options = {})")
+	applyTimeline := appMethodSource(t, appJS, "applyTimelineFromResponse(response)")
 	for _, requirement := range []string{
 		`Object.prototype.hasOwnProperty.call(response, "accessRequired")`,
 		`this.gameAccessRequired = Boolean(response.accessRequired)`,
 		`response.game.id !== this.game?.id`,
 	} {
-		if !strings.Contains(setGameFromResponse, requirement) {
-			t.Errorf("response accessRequired handling must include %q; source:\n%s", requirement, setGameFromResponse)
+		if !strings.Contains(applyTimeline, requirement) {
+			t.Errorf("response accessRequired handling must include %q; source:\n%s", requirement, applyTimeline)
 		}
 	}
 
@@ -499,22 +500,34 @@ func TestLiveGameSSELifecycle(t *testing.T) {
 		t.Errorf("closeGameEvents must close the active stream; source:\n%s", closeEvents)
 	}
 	setGame := appMethodSource(t, appJS, "async setGameFromResponse(response, options = {})")
-	if !strings.Contains(setGame, "if (this.isReadOnlyGame()) this.closeGameEvents()") || !strings.Contains(setGame, "else this.startGameEvents()") {
-		t.Errorf("setGameFromResponse must bind the SSE lifecycle to live state; source:\n%s", setGame)
+	if !strings.Contains(setGame, "this.startGameEvents()") {
+		t.Errorf("historical and live views must retain the game SSE subscription; source:\n%s", setGame)
 	}
 }
 
-func TestBrowserRewindSuppliesAdministratorToken(t *testing.T) {
-	appJS := mustReadFile(t, filepath.Join(repoRoot(t), "web/static/app.js"))
-	rewind := appMethodSource(t, appJS, "async rewind(actionIndex)")
-	for _, requirement := range []string{
-		`window.prompt("Enter the administrator token printed by the server.")`,
-		"Authorization: `Bearer ${this.adminToken}`",
-		`this.adminToken = ""`,
-	} {
-		if !strings.Contains(rewind, requirement) {
-			t.Errorf("rewind is missing %q; source:\n%s", requirement, rewind)
+func TestBrowserHistoryPansAndForksExplicitly(t *testing.T) {
+	root := repoRoot(t)
+	appJS := mustReadFile(t, filepath.Join(root, "web/static/app.js"))
+	viewStep := appMethodSource(t, appJS, "async viewGameStep(step)")
+	for _, requirement := range []string{"requestedStep", `/steps/${requestedStep}`, "await this.setGameFromResponse(response"} {
+		if !strings.Contains(viewStep, requirement) {
+			t.Errorf("viewGameStep is missing %q; source:\n%s", requirement, viewStep)
 		}
+	}
+	fork := appMethodSource(t, appJS, "async forkHere()")
+	for _, requirement := range []string{"/fork", "expectedStateVersion: this.timelineStateVersion", "this.preferredPlayerAccessToken(sourceGameId)", "this.copyPlayerAccessTokens(sourceGameId, response.game.id)"} {
+		if !strings.Contains(fork, requirement) {
+			t.Errorf("forkHere is missing %q; source:\n%s", requirement, fork)
+		}
+	}
+	indexHTML := mustReadFile(t, filepath.Join(root, "web/templates/index.html"))
+	for _, requirement := range []string{`type="radio" name="history-step"`, `@change="viewGameStep(`, `@click="forkHere()"`} {
+		if !strings.Contains(indexHTML, requirement) {
+			t.Errorf("history controls are missing %q", requirement)
+		}
+	}
+	if strings.Contains(indexHTML, `@click="rewind(`) {
+		t.Error("history controls must not destructively rewind while panning")
 	}
 }
 
@@ -613,7 +626,7 @@ func TestHistoryUsesActionSummaries(t *testing.T) {
 	}
 
 	indexHTML := mustReadFile(t, filepath.Join(root, "web/templates/index.html"))
-	if !strings.Contains(indexHTML, `actionHistoryTitle(action)`) || !strings.Contains(indexHTML, `class="history-summary"`) {
+	if !strings.Contains(indexHTML, `actionHistoryTitle(action,`) || !strings.Contains(indexHTML, `class="history-summary"`) {
 		t.Errorf("history entries must render a human-readable title and summary")
 	}
 }

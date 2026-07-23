@@ -2,6 +2,7 @@ function createMiniswarApp() {
   let gameEventSource = null;
   return {
     game: null,
+    timeline: [],
     legalActions: [],
     legalActionDetails: [],
     selectedUnit: "",
@@ -10,7 +11,6 @@ function createMiniswarApp() {
     placementPreview: null,
     setupSidebarCollapsed: false,
     newGameConfigOpen: false,
-    loadGamesOpen: false,
     remoteJoinKeysOpen: false,
     remoteJoinKeys: [],
     remoteJoinKeyCopyStatus: {},
@@ -24,13 +24,22 @@ function createMiniswarApp() {
     joinGameError: "",
     displayMode: "landing",
     gameReadOnly: false,
+    currentStep: 0,
+    viewStep: 0,
+    timelineStateVersion: 0,
+    historyStepLoading: false,
+    forkLoading: false,
+    assignedPlayerId: null,
     gameEventGameId: "",
     gameEventGeneration: 0,
     gameEventRefreshPending: false,
     gameEventTargetVersion: 0,
-    adminToken: "",
+    gameEventForkPending: false,
     savedGames: [],
     savedGamesLoading: false,
+    savedGamesError: "",
+    gamesSortKey: "createdAt",
+    gamesSortDirection: "desc",
     armies: [],
     battlemaps: [],
     editorBattlemap: null,
@@ -73,6 +82,26 @@ function createMiniswarApp() {
       const first = this.battlemaps.find((battlemap) => battlemap.id === this.setup.battlemapId) || this.battlemaps[0];
       if (first) this.selectBattlemapForEdit(first.id);
       else this.newBattlemap();
+    },
+
+    async initGamesPage() {
+      this.displayMode = "games";
+      this.savedGamesLoading = true;
+      this.savedGamesError = "";
+      this.savedGames = [];
+      try {
+        const response = await this.api("/api/games");
+        if (response.ok) {
+          this.savedGames = response.games || [];
+        } else {
+          const details = [...(response.errors || []), ...(response.messages || [])].filter(Boolean).join(" ");
+          this.savedGamesError = details || "The saved-games request failed. Try again.";
+        }
+      } catch {
+        this.savedGamesError = "The saved-games request failed. Check your connection and try again.";
+      } finally {
+        this.savedGamesLoading = false;
+      }
     },
 
     showLanding() {
@@ -178,6 +207,7 @@ function createMiniswarApp() {
       this.gameEventGameId = "";
       this.gameEventRefreshPending = false;
       this.gameEventTargetVersion = 0;
+      this.gameEventForkPending = false;
     },
 
     async waitForGameEventRetry(delay, generation) {
@@ -193,18 +223,23 @@ function createMiniswarApp() {
         while (
           generation === this.gameEventGeneration &&
           this.game?.id === gameId &&
-          this.gameEventTargetVersion > Number(this.game.stateVersion || 0)
+          this.gameEventTargetVersion > this.timelineStateVersion
         ) {
           let response = null;
           try {
             response = await this.api(`/api/games/${encodeURIComponent(gameId)}`);
           } catch {}
           if (generation !== this.gameEventGeneration || this.game?.id !== gameId) return;
-          if (response?.ok && response.game?.id === gameId && Number(response.stateVersion || 0) > Number(this.game.stateVersion || 0)) {
+          if (response?.ok && response.game?.id === gameId && Number(response.stateVersion || 0) > this.timelineStateVersion) {
             failures = 0;
-            await this.setGameFromResponse(response);
-            if (generation !== this.gameEventGeneration || this.game?.id !== gameId) return;
-            this.messages = [...(response.messages || []), ...(response.errors || [])];
+            const wasViewingLatest = !this.historyStepLoading && this.viewStep === this.currentStep;
+            if (wasViewingLatest) {
+              await this.setGameFromResponse(response);
+              if (generation !== this.gameEventGeneration || this.game?.id !== gameId) return;
+              this.messages = [...(response.messages || []), ...(response.errors || [])];
+            } else {
+              this.applyTimelineFromResponse(response);
+            }
             continue;
           }
           failures += 1;
@@ -216,19 +251,46 @@ function createMiniswarApp() {
       if (
         generation !== this.gameEventGeneration ||
         this.game?.id !== gameId ||
-        this.gameEventTargetVersion <= Number(this.game.stateVersion || 0)
+        this.gameEventTargetVersion <= this.timelineStateVersion
       ) return;
       gameEventSource?.close();
       gameEventSource = null;
       this.gameEventGameId = "";
       setTimeout(() => {
-        if (generation === this.gameEventGeneration && this.game?.id === gameId && !this.isReadOnlyGame()) this.startGameEvents();
+        if (generation === this.gameEventGeneration && this.game?.id === gameId) this.startGameEvents();
       }, 1000);
+    },
+
+    async followForkFromEvents(sourceGameId, childGameId, generation, notification) {
+      if (this.gameEventForkPending || !childGameId || childGameId === sourceGameId) return;
+      this.gameEventForkPending = true;
+      let response = null;
+      try {
+        for (let attempt = 0; attempt < 4; attempt += 1) {
+          if (generation !== this.gameEventGeneration || this.game?.id !== sourceGameId) return;
+          try {
+            response = await this.api(`/api/games/${encodeURIComponent(childGameId)}`);
+          } catch {}
+          if (response?.ok && response.game?.id === childGameId) break;
+          response = null;
+          if (!(await this.waitForGameEventRetry(100 * 2 ** attempt, generation))) return;
+        }
+        if (!response || generation !== this.gameEventGeneration || this.game?.id !== sourceGameId) return;
+        this.copyPlayerAccessTokens(sourceGameId, childGameId);
+        await this.setGameFromResponse(response, { resetSelection: true });
+        this.messages = [
+          ...(notification?.messages || []),
+          ...(response.messages || []),
+          ...(response.errors || []),
+        ];
+      } finally {
+        if (generation === this.gameEventGeneration) this.gameEventForkPending = false;
+      }
     },
 
     startGameEvents() {
       const gameId = this.game?.id;
-      if (!gameId || this.isReadOnlyGame() || typeof EventSource === "undefined") {
+      if (!gameId || typeof EventSource === "undefined") {
         this.closeGameEvents();
         return;
       }
@@ -245,7 +307,13 @@ function createMiniswarApp() {
         } catch {
           return;
         }
-        if (generation !== this.gameEventGeneration || this.game?.id !== gameId || Number(notification.stateVersion || 0) <= Number(this.game.stateVersion || 0)) return;
+        if (generation !== this.gameEventGeneration || this.game?.id !== gameId) return;
+        const notifiedGameId = notification.game?.id;
+        if (notifiedGameId && notifiedGameId !== gameId) {
+          void this.followForkFromEvents(gameId, notifiedGameId, generation, notification);
+          return;
+        }
+        if (Number(notification.stateVersion || 0) <= this.timelineStateVersion) return;
         this.gameEventTargetVersion = Math.max(this.gameEventTargetVersion, Number(notification.stateVersion || 0));
         void this.refreshGameFromEvents(gameId, generation);
       });
@@ -256,10 +324,6 @@ function createMiniswarApp() {
       await this.openNewGameConfig();
     },
 
-    async showLoadGames() {
-      this.enterGameDisplay();
-      await this.openLoadGames();
-    },
 
     async showBattlemapEditor() {
       window.location.href = "/battlemaps";
@@ -384,6 +448,47 @@ function createMiniswarApp() {
       }
     },
 
+    cachedPlayerAccessEntries(gameId) {
+      if (!gameId) return [];
+      const prefix = `miniswar:game:${String(gameId)}:player:`;
+      const suffix = ":access-token";
+      const tokens = new Map();
+      const collect = (key, token) => {
+        if (!key.startsWith(prefix) || !key.endsWith(suffix) || !token) return;
+        const playerId = Number(key.slice(prefix.length, -suffix.length));
+        if (Number.isInteger(playerId) && playerId > 0) tokens.set(playerId, token);
+      };
+      for (const [key, token] of Object.entries(this.playerAccessTokens)) collect(key, token);
+      try {
+        for (let index = 0; index < localStorage.length; index += 1) {
+          const key = localStorage.key(index);
+          if (key) collect(key, localStorage.getItem(key));
+        }
+      } catch {}
+      return [...tokens.entries()].map(([playerId, accessToken]) => ({ playerId, accessToken }));
+    },
+
+    preferredPlayerAccessToken(gameId) {
+      const entries = this.cachedPlayerAccessEntries(gameId);
+      const preferredPlayerIds = [
+        this.assignedPlayerId,
+        this.currentTurnPlayerId(),
+        this.game?.activePlayer,
+      ];
+      for (const playerId of preferredPlayerIds) {
+        const preferred = entries.find((entry) => entry.playerId === Number(playerId));
+        if (preferred) return preferred.accessToken;
+      }
+      return entries[0]?.accessToken || "";
+    },
+
+    copyPlayerAccessTokens(sourceGameId, childGameId) {
+      if (!sourceGameId || !childGameId || sourceGameId === childGameId) return;
+      for (const entry of this.cachedPlayerAccessEntries(sourceGameId)) {
+        this.persistPlayerAccessToken(childGameId, entry.playerId, entry.accessToken);
+      }
+    },
+
     canControlPlayer(playerId) {
       if (!this.game) return false;
       if (!this.gameAccessRequired) return true;
@@ -500,20 +605,6 @@ function createMiniswarApp() {
       }
     },
 
-    async openLoadGames() {
-      this.loadGamesOpen = true;
-      this.savedGamesLoading = true;
-      const response = await this.api("/api/games");
-      this.savedGamesLoading = false;
-      if (response.ok) {
-        this.savedGames = response.games || [];
-      }
-      this.messages = [...(response.messages || []), ...(response.errors || [])];
-    },
-
-    closeLoadGames() {
-      this.loadGamesOpen = false;
-    },
 
     cloneBattlemap(battlemap) {
       return JSON.parse(JSON.stringify(battlemap));
@@ -686,9 +777,8 @@ function createMiniswarApp() {
       const response = await this.api(path);
       if (response.ok) {
         this.placementPreview = null;
-        this.loadGamesOpen = false;
-        await this.setGameFromResponse(response, { resetSelection: true, readOnly: Boolean(response.readOnly) });
-        this.messages = [`Loaded game ${reference.id} at step ${this.gameStep(response.game)}.`];
+        await this.setGameFromResponse(response, { resetSelection: true });
+        this.messages = [`Loaded game ${reference.id} at step ${this.viewStep}.`];
         if (this.isReadOnlyGame()) this.messages.push(this.readOnlyGameMessage());
         return true;
       }
@@ -700,28 +790,33 @@ function createMiniswarApp() {
       return game?.actionHistory?.length || 0;
     },
 
-    gameURL(game = this.game) {
+    gameURL(game = this.game, step = game === this.game ? this.viewStep : this.gameStep(game)) {
       if (!game?.id) return "/";
-      return `/games/${encodeURIComponent(game.id)}/steps/${this.gameStep(game)}`;
+      return `/games/${encodeURIComponent(game.id)}/steps/${step}`;
     },
 
     savedGameURL(saved) {
       return `/games/${encodeURIComponent(saved.id)}/steps/${saved.actionCount || 0}`;
     },
 
+    parentGameURL() {
+      if (!this.game?.parentGameId) return "";
+      return `/games/${encodeURIComponent(this.game.parentGameId)}/steps/${Number(this.game.forkStep) || 0}`;
+    },
+
     syncGameURL(game = this.game) {
       if (!game?.id) return;
-      const nextPath = this.gameURL(game);
+      const nextPath = this.gameURL(game, this.viewStep);
       if (window.location.pathname === nextPath && !window.location.search && !window.location.hash) return;
-      window.history.replaceState({ gameId: game.id, step: this.gameStep(game) }, "", nextPath);
+      window.history.replaceState({ gameId: game.id, step: this.viewStep }, "", nextPath);
     },
 
     isReadOnlyGame() {
-      return Boolean(this.gameReadOnly);
+      return Boolean(this.gameReadOnly || this.viewStep < this.currentStep);
     },
 
     readOnlyGameMessage() {
-      return "Historical game steps are read-only. Open the latest step to continue playing.";
+      return `Step ${this.viewStep} is read-only. Return to step ${this.currentStep} to play, or fork here.`;
     },
 
     rejectReadOnlyAction() {
@@ -733,11 +828,168 @@ function createMiniswarApp() {
       return true;
     },
 
+    timelineStep(action, offset = 0) {
+      const index = Number(action?.index);
+      return Number.isInteger(index) && index >= 0 ? index + 1 : offset + 1;
+    },
+
+    async viewGameStep(step) {
+      const requestedStep = Number(step);
+      if (
+        this.historyStepLoading ||
+        !this.game?.id ||
+        !Number.isInteger(requestedStep) ||
+        requestedStep < 0 ||
+        requestedStep > this.currentStep
+      ) return;
+      this.historyStepLoading = true;
+      const gameId = this.game.id;
+      try {
+        const response = await this.api(`/api/games/${encodeURIComponent(gameId)}/steps/${requestedStep}`);
+        if (!response.ok) {
+          this.messages = [...(response.messages || []), ...(response.errors || [])];
+          return;
+        }
+        this.placementPreview = null;
+        await this.setGameFromResponse(response, { resetSelection: true });
+        this.messages = [`Viewing step ${this.viewStep} of ${this.currentStep}.`];
+        if (this.isReadOnlyGame()) this.messages.push(this.readOnlyGameMessage());
+      } catch {
+        this.messages = ["Unable to load that history step. Check your connection and try again."];
+      } finally {
+        this.historyStepLoading = false;
+      }
+    },
+
+    canForkViewedStep() {
+      return Boolean(this.game?.id && this.viewStep >= 0 && this.viewStep < this.currentStep);
+    },
+
+    async forkHere() {
+      if (!this.canForkViewedStep()) return;
+      const sourceGameId = this.game.id;
+      const step = this.viewStep;
+      const token = this.preferredPlayerAccessToken(sourceGameId);
+      const headers = token ? { Authorization: `Bearer ${token}` } : {};
+      this.forkLoading = true;
+      try {
+        const response = await this.api(`/api/games/${encodeURIComponent(sourceGameId)}/fork`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            expectedStateVersion: this.timelineStateVersion,
+            step,
+          }),
+        });
+        if (!response.ok || !response.game?.id) {
+          this.messages = [...(response.messages || []), ...(response.errors || [])];
+          return;
+        }
+        this.copyPlayerAccessTokens(sourceGameId, response.game.id);
+        await this.setGameFromResponse(response, { resetSelection: true });
+        this.messages = [...(response.messages || []), ...(response.errors || [])];
+      } catch {
+        this.messages = ["Unable to fork this game. Check your connection and try again."];
+      } finally {
+        this.forkLoading = false;
+      }
+    },
+
     formatDate(value) {
       if (!value) return "";
       const date = new Date(value);
       if (Number.isNaN(date.getTime())) return value;
       return date.toLocaleString();
+    },
+
+    sortSavedGames(key) {
+      const sortableKeys = ["createdAt", "status", "winnerPlayerId", "actionCount", "player1Race", "player1Points", "player2Race", "player2Points"];
+      if (!sortableKeys.includes(key)) return;
+      if (this.gamesSortKey === key) {
+        this.gamesSortDirection = this.gamesSortDirection === "asc" ? "desc" : "asc";
+        return;
+      }
+      this.gamesSortKey = key;
+      this.gamesSortDirection = "asc";
+    },
+
+    sortedSavedGames() {
+      const direction = this.gamesSortDirection === "desc" ? -1 : 1;
+      const nodes = this.savedGames.map((saved, index) => ({ saved, index }));
+      const byID = new Map(nodes.map((node) => [node.saved.id, node]));
+      const children = new Map();
+      const roots = [];
+      const compare = (left, right) => {
+        const leftValue = this.savedGameSortValue(left.saved, this.gamesSortKey);
+        const rightValue = this.savedGameSortValue(right.saved, this.gamesSortKey);
+        if (leftValue < rightValue) return -1 * direction;
+        if (leftValue > rightValue) return direction;
+        const idComparison = String(left.saved.id || "").localeCompare(String(right.saved.id || ""));
+        return idComparison || left.index - right.index;
+      };
+
+      for (const node of nodes) {
+        const parent = byID.get(node.saved.parentGameId);
+        if (!parent || parent === node) {
+          roots.push(node);
+          continue;
+        }
+        const siblings = children.get(parent.saved.id) || [];
+        siblings.push(node);
+        children.set(parent.saved.id, siblings);
+      }
+      roots.sort(compare);
+      for (const siblings of children.values()) siblings.sort(compare);
+
+      const flattened = [];
+      const visited = new Set();
+      const appendBranch = (node, depth) => {
+        if (visited.has(node.saved.id)) return;
+        visited.add(node.saved.id);
+        flattened.push({ ...node.saved, treeDepth: depth });
+        for (const child of children.get(node.saved.id) || []) appendBranch(child, depth + 1);
+      };
+      for (const root of roots) appendBranch(root, 0);
+      for (const node of [...nodes].sort(compare)) appendBranch(node, 0);
+      return flattened;
+    },
+
+    savedGameSortValue(saved, key) {
+      if (key === "createdAt") {
+        const timestamp = Date.parse(saved.createdAt);
+        return Number.isNaN(timestamp) ? 0 : timestamp;
+      }
+      if (key === "winnerPlayerId" || key === "actionCount" || key === "player1Points" || key === "player2Points") {
+        const value = Number(saved[key]);
+        return Number.isFinite(value) ? value : 0;
+      }
+      return String(saved[key] || "").toLowerCase();
+    },
+
+    gamesSortAria(key) {
+      return this.gamesSortKey === key ? (this.gamesSortDirection === "desc" ? "descending" : "ascending") : "none";
+    },
+
+    gamesSortIndicator(key) {
+      if (this.gamesSortKey !== key) return "↕";
+      return this.gamesSortDirection === "desc" ? "↓" : "↑";
+    },
+
+    gamesSortLabel(key, label) {
+      const nextDirection = this.gamesSortKey === key && this.gamesSortDirection === "asc" ? "descending" : "ascending";
+      return `Sort by ${label}, ${nextDirection}`;
+    },
+
+    savedGameStatusLabel(status) {
+      if (status === "active") return "Active";
+      if (status === "complete") return "Complete";
+      return status || "Unknown";
+    },
+
+    savedGameWinnerLabel(winnerPlayerID) {
+      if (Number(winnerPlayerID) === 1) return "Player 1";
+      if (Number(winnerPlayerID) === 2) return "Player 2";
+      return "—";
     },
 
     async activate() {
@@ -900,37 +1152,13 @@ function createMiniswarApp() {
       this.messages = [...(response.messages || []), ...(response.errors || [])];
     },
 
-    async rewind(actionIndex) {
-      if (this.rejectReadOnlyAction()) return;
-      if (this.hasPendingChoice()) {
-        this.messages = ["Resolve the pending choice before rewinding."];
-        return;
-      }
-      if (!this.adminToken) {
-        this.adminToken = String(window.prompt("Enter the administrator token printed by the server.") || "").trim();
-      }
-      if (!this.adminToken) return;
-      const response = await this.api(`/api/games/${this.game.id}/rewind`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${this.adminToken}` },
-        body: JSON.stringify({ actionIndex }),
-      });
-      if (response.ok) {
-        this.placementPreview = null;
-        this.clearActiveCommand();
-        await this.setGameFromResponse(response, { resetSelection: true });
-        this.renderArena();
-      }
-      if (!response.ok && (response.errors || []).includes("valid administrator bearer token required")) {
-        this.adminToken = "";
-      }
-      this.messages = [...(response.messages || []), ...(response.errors || [])];
-    },
 
     async api(path, options = {}) {
       const request = { ...options };
       const method = String(request.method || "GET").toUpperCase();
-      const versionedGameMutation = /^\/api\/games\/[^/]+\/(placements|activate|actions|rewind)$/.test(path);
+      const versionedGameMutation =
+        /^\/api\/games\/[^/]+\/(placements|activate|actions|rewind)$/.test(path) ||
+        /^\/api\/games\/[^/]+\/fork$/.test(path);
       const authenticatedPlayerMutation = path.match(/^\/api\/games\/([^/]+)\/(placements|activate|actions)$/);
       let body = null;
       if (method === "POST" && request.body && (versionedGameMutation || authenticatedPlayerMutation)) {
@@ -942,7 +1170,7 @@ function createMiniswarApp() {
         }
       }
       if (this.game && versionedGameMutation && body) {
-        if (!body.expectedStateVersion) body.expectedStateVersion = this.game.stateVersion;
+        if (!Object.prototype.hasOwnProperty.call(body, "expectedStateVersion")) body.expectedStateVersion = this.timelineStateVersion;
         request.body = JSON.stringify(body);
       }
 
@@ -958,7 +1186,11 @@ function createMiniswarApp() {
       const response = await fetch(path, request);
       const payload = await response.json();
       if (response.status === 409 && payload.game) {
-        await this.setGameFromResponse(payload);
+        if (this.game?.id === payload.game.id && this.viewStep < this.currentStep) {
+          this.applyTimelineFromResponse(payload);
+        } else {
+          await this.setGameFromResponse(payload);
+        }
       }
       return payload;
     },
@@ -1129,6 +1361,14 @@ function createMiniswarApp() {
       if (temporaryOfficer) labels.push("temporary officer");
       else if (officer) labels.push("current officer");
       return { champion, commander, temporaryOfficer, officer, labels };
+    },
+
+    miniOfficerMarker(unit, mini) {
+      const role = this.miniRoleInfo(unit, mini);
+      if (role.commander) return "C";
+      if (role.champion) return "H";
+      if (role.officer) return "O";
+      return "";
     },
 
     unitTags(unit) {
@@ -1443,7 +1683,7 @@ function createMiniswarApp() {
       return `Pivot axis: officer ${officer || ""}`;
     },
 
-    actionHistoryTitle(action) {
+    actionHistoryTitle(action, step = this.timelineStep(action)) {
       const labels = {
         place: "Placed",
         activate: "Activated",
@@ -1461,7 +1701,7 @@ function createMiniswarApp() {
       const label = labels[action?.type] || this.actionLabel(action?.type || "action");
       const unit = this.game?.units?.find((candidate) => candidate.id === action?.unitId);
       const subject = unit?.name || action?.unitId || `Player ${action?.playerId || "?"}`;
-      return `${action?.index ?? "?"}: ${label} — ${subject}`;
+      return `Step ${step}: ${label} — ${subject}`;
     },
 
     actionHistoryDetail(action) {
@@ -1490,7 +1730,7 @@ function createMiniswarApp() {
     statusLine() {
       if (this.showLanding()) return "Choose how to begin";
       if (!this.game) return "Loading";
-      if (this.isReadOnlyGame()) return `Read-only step ${this.gameStep()}`;
+      if (this.isReadOnlyGame()) return `Read-only step ${this.viewStep} of ${this.currentStep}`;
       const waiting = this.waitingForPlayerMessage();
       if (waiting) return waiting;
       if (this.game.phase === "complete") {
@@ -1517,7 +1757,7 @@ function createMiniswarApp() {
 
     gameplayBanner() {
       if (!this.game) return "";
-      if (this.isReadOnlyGame()) return `Read-only Historical Step ${this.gameStep()}`;
+      if (this.isReadOnlyGame()) return `Read-only Historical Step ${this.viewStep} of ${this.currentStep}`;
       const waiting = this.waitingForPlayerMessage();
       if (waiting) return waiting;
       if (this.game.phase === "complete") {
@@ -1550,25 +1790,53 @@ function createMiniswarApp() {
       return 2;
     },
 
-    async setGameFromResponse(response, options = {}) {
+    applyTimelineFromResponse(response) {
       if (Object.prototype.hasOwnProperty.call(response, "accessRequired")) {
         this.gameAccessRequired = Boolean(response.accessRequired);
       } else if (response.game?.id && response.game.id !== this.game?.id) {
         this.gameAccessRequired = false;
       }
+      if (response.playerId !== undefined && response.playerId !== null) {
+        this.assignedPlayerId = Number(response.playerId);
+      }
+      const latestStateVersion = Number(response.stateVersion ?? response.game?.stateVersion);
+      const sameGame = !this.game?.id || !response.game?.id || response.game.id === this.game.id;
+      if (sameGame && Number.isFinite(latestStateVersion) && latestStateVersion < this.timelineStateVersion) return;
+      const nextTimeline = Array.isArray(response.timeline)
+        ? response.timeline
+        : (response.game?.actionHistory || []);
+      this.timeline.splice(0, this.timeline.length, ...nextTimeline);
+      const nextCurrentStep = Number(response.currentStep);
+      this.currentStep = Number.isInteger(nextCurrentStep) && nextCurrentStep >= 0
+        ? nextCurrentStep
+        : this.timeline.length;
+      if (Number.isFinite(latestStateVersion) && latestStateVersion >= 0) {
+        this.timelineStateVersion = latestStateVersion;
+      }
+    },
+
+    async setGameFromResponse(response, options = {}) {
+      this.applyTimelineFromResponse(response);
+      const responseViewStep = Number(response.viewStep);
+      this.viewStep = Number.isInteger(responseViewStep) && responseViewStep >= 0
+        ? responseViewStep
+        : this.gameStep(response.game);
+      this.gameReadOnly = Boolean(
+        response.readOnly ||
+        this.viewStep < this.currentStep ||
+        (response.readOnly === undefined && options.readOnly),
+      );
       this.legalActions.splice(0, this.legalActions.length, ...(response.legalActions || []));
       this.legalActionDetails.splice(0, this.legalActionDetails.length, ...(response.legalActionDetails || []));
       await this.setGame(response.game, options);
       await this.$nextTick();
       this.renderOverlays();
-      if (this.isReadOnlyGame()) this.closeGameEvents();
-      else this.startGameEvents();
+      this.startGameEvents();
     },
 
     async setGame(game, options = {}) {
       const previousActivationUnitId = this.game?.currentActivation?.unitId || "";
       this.game = game;
-      if (options.readOnly !== undefined) this.gameReadOnly = Boolean(options.readOnly);
       if (this.isReadOnlyGame() || !this.canControlCurrentTurn()) {
         this.placementPreview = null;
         this.clearActiveCommand();
@@ -1970,6 +2238,7 @@ function createMiniswarApp() {
         for (const mini of unit.minis) {
           if (mini.removed) continue;
           const role = this.miniRoleInfo(unit, mini);
+          const officerMarker = this.miniOfficerMarker(unit, mini);
           const miniGroup = document.createElementNS(ns, "g");
           miniGroup.setAttribute("transform", `translate(${mini.relX} ${mini.relY})`);
           miniGroup.setAttribute("class", "mini-group");

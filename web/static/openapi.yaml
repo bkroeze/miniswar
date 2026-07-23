@@ -255,7 +255,7 @@ paths:
       tags: [Games]
       operationId: getGame
       summary: Get current game state
-      description: Returns the authoritative state, version, complete legal action data, and normalized next decision.
+      description: Returns the authoritative state, latest version, full timeline, step positions, complete legal action data, and normalized next decision.
       responses:
         '200':
           description: Current game state.
@@ -276,9 +276,11 @@ paths:
       operationId: getGameStep
       summary: Get a historical game step
       description: |
-        Returns the state at a non-negative action step. Historical responses set
-        `readOnly: true`; their options describe that historical state but MUST NOT be
-        submitted as mutations. Fetch the current game before making another change.
+        Returns the displayed state after exactly `step` actions while `timeline`,
+        `currentStep`, and `stateVersion` continue to describe the source game's latest
+        durable state. Earlier responses set `readOnly: true`; their options MUST NOT be
+        submitted as gameplay mutations, but clients may fork with the latest version.
+        Step navigation does not require closing the source game's SSE subscription.
       responses:
         '200':
           description: Historical state, or the current state when `step` is current.
@@ -290,6 +292,50 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '404':
           $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/games/{id}/fork:
+    parameters:
+      - $ref: '#/components/parameters/GameId'
+    post:
+      tags: [Games]
+      operationId: forkGame
+      summary: Fork a game at a viewed step
+      description: |
+        Atomically creates a child game at `step` while sharing the source game's immutable
+        step rows through that point. `expectedStateVersion` must be the source game's latest
+        version, even when the selected step is historical. Protected games accept any seat
+        bearer credential inherited from an ancestor. Source SSE subscribers receive a state
+        event naming the child game so they can transfer cached credentials and resubscribe.
+      security:
+        - PlayerBearer: []
+        - {}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ForkRequest'
+      responses:
+        '201':
+          description: Child game created at the requested step.
+          headers:
+            Location:
+              description: API URL of the child game.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameStateResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/StaleState'
         '500':
           $ref: '#/components/responses/InternalError'
   /api/games/{id}/placements:
@@ -422,7 +468,7 @@ paths:
         `type` may be `place`, `activate`, or any normal action type. Actions that would
         consume randomness are rejected without disclosing their rolls or outcomes. The response sets
         `preview: true` and includes the simulated game, action, messages, and normalized
-        decision. Preview never persists state, snapshots, action history, or random-number
+        decision. Preview never persists state, shared steps, action history, or random-number
         progress. Both the top-level response and simulated game retain the current,
         unincremented `stateVersion`, so a returned option remains based on the version
         supplied by the caller. A stale `expectedStateVersion` is rejected with 409.
@@ -453,8 +499,8 @@ paths:
     post:
       tags: [Play]
       operationId: rewindGame
-      summary: Rewind to an action snapshot
-      description: Restores the snapshot at `actionIndex`, discards later snapshots, and publishes a new current state.
+      summary: Administratively rewind to a game step
+      description: Restores the linked step at `actionIndex`, removes this game's later step links, and publishes a new current state. Browser history navigation and ordinary play use explicit forks instead.
       security:
         - AdminBearer: []
       requestBody:
@@ -501,6 +547,8 @@ paths:
         immediately emits the current notification; it does not replay every intermediate
         mutation. Duplicate versions may be ignored. SSE comment frames may be sent as
         keep-alives and do not represent state changes.
+        A fork notification sent to source subscribers names the child in `game.id`; clients
+        should transfer cached ancestor seat credentials, load that child, and resubscribe.
       responses:
         '200':
           description: Long-lived SSE stream of state-version notifications.
@@ -521,7 +569,7 @@ paths:
                     value: |
                       id: 12
                       event: state
-                      data: {"ok":true,"stateVersion":12,"decision":{"kind":"action","playerId":1,"unitId":"unit-1","prompt":"Choose an action.","method":"POST","endpoint":"/api/games/game-1/actions","options":[]},"messages":[]}
+                      data: {"ok":true,"stateVersion":12,"game":{"id":"game-1","round":2,"phase":"play","activePlayer":1},"decision":{"kind":"action","playerId":1,"unitId":"unit-1","prompt":"Choose an action.","method":"POST","endpoint":"/api/games/game-1/actions","options":[]},"messages":[]}
 
         '400':
           $ref: '#/components/responses/BadRequest'
@@ -571,7 +619,7 @@ components:
       name: step
       in: path
       required: true
-      description: Non-negative action step. Step zero is the first post-setup snapshot exposed by this route.
+      description: Non-negative action step. Step zero is the initial state before any actions; step N is the state after N actions.
       schema:
         type: integer
         minimum: 0
@@ -604,7 +652,7 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
     NotFound:
-      description: Game, step, or snapshot does not exist.
+      description: Game or step does not exist.
       content:
         application/json:
           schema:
@@ -849,7 +897,18 @@ components:
         actionIndex:
           type: integer
           minimum: -1
-          description: Snapshot action index to restore; `-1` is the initial pre-action snapshot.
+          description: Linked step to restore; `-1` is a compatibility alias for initial step 0.
+    ForkRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedStateVersion, step]
+      properties:
+        expectedStateVersion:
+          $ref: '#/components/schemas/ExpectedStateVersion'
+        step:
+          type: integer
+          minimum: 0
+          description: Viewed source step to copy into the child; zero is the initial state.
     ActionType:
       type: string
       enum:
@@ -1018,13 +1077,26 @@ components:
     GameStateResponse:
       type: object
       additionalProperties: false
-      required: [ok, game, stateVersion, decision, messages]
+      required: [ok, game, stateVersion, currentStep, viewStep, decision, messages]
       properties:
         ok:
           type: boolean
           description: True for successful responses and false when current state accompanies a mutation error.
         game:
           $ref: '#/components/schemas/Game'
+        timeline:
+          type: array
+          description: Full latest action history for this game, even when `game` is a historical step.
+          items:
+            $ref: '#/components/schemas/ActionRecord'
+        currentStep:
+          type: integer
+          minimum: 0
+          description: Latest available step; equals the number of actions in `timeline`.
+        viewStep:
+          type: integer
+          minimum: 0
+          description: Step represented by `game`; zero is initial and N is after N actions.
         action:
           $ref: '#/components/schemas/ActionRecord'
         roll:
@@ -1035,7 +1107,7 @@ components:
           type: integer
           format: int64
           minimum: 0
-          description: Authoritative version to copy into the next request.
+          description: Latest authoritative game version to send when forking or making the next mutation, including from a historical response.
         decision:
           $ref: '#/components/schemas/AgentDecision'
         preview:
@@ -1052,7 +1124,7 @@ components:
             $ref: '#/components/schemas/LegalAction'
         readOnly:
           type: boolean
-          description: True for historical state that cannot be used as a mutation base.
+          description: True when `game` is historical and cannot be used for direct gameplay mutations; clients may still fork with the latest `stateVersion`.
         accessRequired:
           type: boolean
           description: True when player mutations require a bearer token and clients must expose controls only for locally credentialed seats.
@@ -1357,6 +1429,7 @@ components:
       additionalProperties: false
       required:
         - id
+        - forkStep
         - stateVersion
         - round
         - activePlayer
@@ -1372,6 +1445,14 @@ components:
         - battlemap
       properties:
         id: {type: string}
+        parentGameId:
+          type: string
+          minLength: 1
+          description: Immediate source game ID; omitted for a root game.
+        forkStep:
+          type: integer
+          minimum: 0
+          description: Source step copied into this game; zero for roots and forks of initial state.
         stateVersion:
           type: integer
           format: int64
@@ -1419,12 +1500,29 @@ components:
     GameSummary:
       type: object
       additionalProperties: false
-      required: [id, stateVersion, createdAt, updatedAt, round, phase, activePlayer, battlemapId, battlemap, actionCount, snapshotCount]
+      required: [id, stateVersion, forkStep, createdAt, updatedAt, status, winnerPlayerId, round, phase, activePlayer, battlemapId, battlemap, actionCount, snapshotCount, player1Race, player1Points, player2Race, player2Points]
       properties:
         id: {type: string}
         stateVersion: {type: integer, format: int64, minimum: 0}
+        parentGameId:
+          type: string
+          minLength: 1
+          description: Immediate parent game ID; omitted for roots.
+        forkStep:
+          type: integer
+          minimum: 0
+          description: Parent step from which this descendant was forked.
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
+        status:
+          type: string
+          enum: [active, complete]
+          description: Complete only when the game rules have declared a winner.
+        winnerPlayerId:
+          type: integer
+          minimum: 0
+          maximum: 2
+          description: Winning player, or 0 while no winner has been declared.
         round: {type: integer, minimum: 0}
         phase: {type: string}
         activePlayer: {type: integer, minimum: 0}
@@ -1432,6 +1530,10 @@ components:
         battlemap: {type: string}
         actionCount: {type: integer, minimum: 0}
         snapshotCount: {type: integer, minimum: 0}
+        player1Race: {type: string}
+        player1Points: {type: integer, minimum: 0}
+        player2Race: {type: string}
+        player2Points: {type: integer, minimum: 0}
     Battlemap:
       type: object
       additionalProperties: false

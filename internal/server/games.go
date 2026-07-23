@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 
@@ -162,11 +163,7 @@ func (s *Server) getGameStep(w http.ResponseWriter, r *http.Request) {
 		writeErrorMessage(w, http.StatusNotFound, "game step "+strconv.Itoa(step)+" not found")
 		return
 	}
-	snapshotIndex := step
-	if step == 0 {
-		snapshotIndex = -1
-	}
-	state, err := s.store.Snapshot(g.ID, snapshotIndex)
+	state, err := s.store.Snapshot(g.ID, step)
 	if err != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(err, sql.ErrNoRows) {
@@ -180,11 +177,79 @@ func (s *Server) getGameStep(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
+	stepGame.ID = g.ID
+	stepGame.ParentGameID = g.ParentGameID
+	stepGame.ForkStep = g.ForkStep
 	stepGame.Snapshots = g.Snapshots
 	response := gameResponse(stepGame, nil, nil, nil)
+	response.StateVersion = g.StateVersion
+	response.Timeline = g.ActionHistory
+	response.CurrentStep = currentStep
+	response.ViewStep = step
 	response.ReadOnly = true
 	response.AccessRequired = accessRequired
 	writeJSON(w, http.StatusOK, response)
+}
+
+func (s *Server) forkGame(w http.ResponseWriter, r *http.Request) {
+	source, err := s.store.GetGame(r.PathValue("id"))
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, sql.ErrNoRows) {
+			status = http.StatusNotFound
+		}
+		writeError(w, status, err)
+		return
+	}
+	var req game.ForkRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	accessRequired, authorized := s.authorizeGameMutation(w, r, source.ID)
+	if !authorized {
+		return
+	}
+	currentStep := len(source.ActionHistory)
+	if req.Step < 0 || req.Step > currentStep {
+		writeErrorMessage(w, http.StatusBadRequest, fmt.Sprintf("step must be between 0 and %d", currentStep))
+		return
+	}
+	if !requireStateVersion(w, source, req.ExpectedStateVersion) {
+		return
+	}
+	state, err := s.store.Snapshot(source.ID, req.Step)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeErrorMessage(w, http.StatusBadRequest, "game snapshot not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	fork, err := game.Restore(state)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	fork.ID, err = randomCredential("game_")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	fork.ParentGameID = source.ID
+	fork.ForkStep = req.Step
+	fork.StateVersion = source.StateVersion + 1
+	if err := s.store.ForkGame(source.ID, req.Step, fork, req.ExpectedStateVersion); err != nil {
+		s.writeMutationError(w, source.ID, err)
+		return
+	}
+	message := fmt.Sprintf("Forked game %s at step %d.", source.ID, req.Step)
+	response := gameResponse(fork, nil, nil, []string{message})
+	response.AccessRequired = accessRequired
+	w.Header().Set("Location", "/api/games/"+fork.ID)
+	s.publishFork(source.ID, fork, []string{message})
+	writeJSON(w, http.StatusCreated, response)
 }
 
 func (s *Server) placeUnit(w http.ResponseWriter, r *http.Request) {
@@ -335,6 +400,9 @@ func (s *Server) rewind(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
+	g.ID = current.ID
+	g.ParentGameID = current.ParentGameID
+	g.ForkStep = current.ForkStep
 	g.StateVersion = current.StateVersion + 1
 	if err := s.store.SaveRewind(g, req.ActionIndex, req.ExpectedStateVersion); err != nil {
 		s.writeMutationError(w, current.ID, err)

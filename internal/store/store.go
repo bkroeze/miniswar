@@ -115,6 +115,8 @@ create table if not exists games (
   id text primary key,
   state_json text not null,
   state_version integer not null default 1,
+  parent_game_id text,
+  fork_step integer not null default 0,
   created_at text not null,
   updated_at text not null
 );
@@ -125,6 +127,18 @@ create table if not exists snapshots (
   created_at text not null,
   primary key (game_id, action_index)
 );
+create table if not exists steps (
+  id integer primary key autoincrement,
+  state_json text not null,
+  created_at text not null
+);
+create table if not exists game_steps (
+  game_id text not null references games(id) on delete cascade,
+  step_index integer not null check (step_index >= 0),
+  step_id integer not null references steps(id),
+  primary key (game_id, step_index)
+);
+create index if not exists game_steps_step_id on game_steps(step_id);
 create table if not exists game_player_access (
   game_id text not null references games(id) on delete cascade,
   player_id integer not null check (player_id in (1, 2)),
@@ -225,6 +239,8 @@ create table if not exists army_units (
 	}{
 		{"catalog_units", "race", `alter table catalog_units add column race text not null default ''`},
 		{"games", "state_version", `alter table games add column state_version integer not null default 1`},
+		{"games", "parent_game_id", `alter table games add column parent_game_id text`},
+		{"games", "fork_step", `alter table games add column fork_step integer not null default 0`},
 		{"game_player_access", "redemption_key_hash", `alter table game_player_access add column redemption_key_hash text`},
 		{"army_template_units", "attached_to_unit_id", `alter table army_template_units add column attached_to_unit_id text`},
 		{"army_units", "attached_to_unit_id", `alter table army_units add column attached_to_unit_id text`},
@@ -239,10 +255,13 @@ create table if not exists army_units (
 			}
 		}
 	}
+	if _, err := s.db.Exec(`create index if not exists games_parent_game_id on games(parent_game_id)`); err != nil {
+		return err
+	}
 	if _, err := s.db.Exec(`update catalog_units set race = nation where race = ''`); err != nil {
 		return err
 	}
-	return nil
+	return s.migrateLegacySnapshots()
 }
 
 func (s *Store) tableHasColumn(table, column string) (bool, error) {
@@ -265,6 +284,147 @@ func (s *Store) tableHasColumn(table, column string) (bool, error) {
 	return false, rows.Err()
 }
 
+type legacyGameRow struct {
+	id        string
+	state     string
+	updatedAt string
+	step      int
+}
+
+type legacySnapshotRow struct {
+	index     int
+	state     string
+	createdAt string
+}
+
+func (s *Store) migrateLegacySnapshots() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.Query(`
+select id, state_json, updated_at
+from games g
+where not exists (select 1 from game_steps gs where gs.game_id = g.id)`)
+	if err != nil {
+		return err
+	}
+	var games []legacyGameRow
+	for rows.Next() {
+		var row legacyGameRow
+		if err := rows.Scan(&row.id, &row.state, &row.updatedAt); err != nil {
+			rows.Close()
+			return err
+		}
+		var history struct {
+			ActionHistory []json.RawMessage `json:"actionHistory"`
+		}
+		if err := json.Unmarshal([]byte(row.state), &history); err != nil {
+			rows.Close()
+			return fmt.Errorf("migrate game %s history: %w", row.id, err)
+		}
+		row.step = len(history.ActionHistory)
+		games = append(games, row)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+
+	for _, legacyGame := range games {
+		snapshotRows, err := tx.Query(`
+select action_index, state_json, created_at
+from snapshots
+where game_id = ?
+order by action_index`, legacyGame.id)
+		if err != nil {
+			return err
+		}
+		var snapshots []legacySnapshotRow
+		for snapshotRows.Next() {
+			var snapshot legacySnapshotRow
+			if err := snapshotRows.Scan(&snapshot.index, &snapshot.state, &snapshot.createdAt); err != nil {
+				snapshotRows.Close()
+				return err
+			}
+			snapshots = append(snapshots, snapshot)
+		}
+		if err := snapshotRows.Close(); err != nil {
+			return err
+		}
+
+		hasInitial := false
+		for _, snapshot := range snapshots {
+			if snapshot.index == -1 {
+				if err := insertLinkedStep(tx, legacyGame.id, 0, snapshot.state, snapshot.createdAt, false); err != nil {
+					return err
+				}
+				hasInitial = true
+				break
+			}
+		}
+		for _, snapshot := range snapshots {
+			switch {
+			case snapshot.index < 0:
+				continue
+			case snapshot.index == 0:
+				if hasInitial {
+					continue
+				}
+				if err := insertLinkedStep(tx, legacyGame.id, 0, snapshot.state, snapshot.createdAt, false); err != nil {
+					return err
+				}
+				hasInitial = true
+			default:
+				if err := insertLinkedStep(tx, legacyGame.id, snapshot.index, snapshot.state, snapshot.createdAt, false); err != nil {
+					return err
+				}
+			}
+		}
+		if err := insertLinkedStep(tx, legacyGame.id, legacyGame.step, legacyGame.state, legacyGame.updatedAt, true); err != nil {
+			return err
+		}
+	}
+	if err := deleteOrphanSteps(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func insertLinkedStep(tx *sql.Tx, gameID string, step int, state, createdAt string, replace bool) error {
+	result, err := tx.Exec(`insert into steps(state_json, created_at) values (?, ?)`, state, createdAt)
+	if err != nil {
+		return err
+	}
+	stepID, err := result.LastInsertId()
+	if err != nil {
+		return err
+	}
+	if replace {
+		_, err = tx.Exec(`
+insert into game_steps(game_id, step_index, step_id)
+values (?, ?, ?)
+on conflict(game_id, step_index) do update set step_id = excluded.step_id`, gameID, step, stepID)
+	} else {
+		_, err = tx.Exec(`
+insert into game_steps(game_id, step_index, step_id)
+values (?, ?, ?)`, gameID, step, stepID)
+	}
+	return err
+}
+
+func deleteOrphanSteps(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+delete from steps
+where not exists (
+  select 1
+  from game_steps
+  where game_steps.step_id = steps.id
+)`)
+	return err
+}
+
 func (s *Store) SaveGame(g *game.Game) error {
 	s.mutationMu.Lock()
 	defer s.mutationMu.Unlock()
@@ -277,18 +437,42 @@ func (s *Store) SaveGame(g *game.Game) error {
 		return err
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	_, err = s.db.Exec(`
-insert into games(id, state_json, state_version, created_at, updated_at)
-values (?, ?, ?, ?, ?)
-on conflict(id) do update set state_json = excluded.state_json, state_version = excluded.state_version, updated_at = excluded.updated_at`,
-		g.ID, string(b), g.StateVersion, g.CreatedAt.Format(time.RFC3339Nano), now)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`
+insert into games(id, state_json, state_version, parent_game_id, fork_step, created_at, updated_at)
+values (?, ?, ?, ?, ?, ?, ?)
+on conflict(id) do update set
+  state_json = excluded.state_json,
+  state_version = excluded.state_version,
+  parent_game_id = excluded.parent_game_id,
+  fork_step = excluded.fork_step,
+  updated_at = excluded.updated_at`,
+		g.ID, string(b), g.StateVersion, nullableHash(g.ParentGameID), g.ForkStep,
+		g.CreatedAt.Format(time.RFC3339Nano), now); err != nil {
+		return err
+	}
+	if err := insertLinkedStep(tx, g.ID, len(g.ActionHistory), string(b), now, true); err != nil {
+		return err
+	}
+	if err := deleteOrphanSteps(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) GetGame(id string) (*game.Game, error) {
 	var state string
 	var stateVersion int64
-	err := s.db.QueryRow(`select state_json, state_version from games where id = ?`, id).Scan(&state, &stateVersion)
+	var parentGameID sql.NullString
+	var forkStep int
+	err := s.db.QueryRow(`
+select state_json, state_version, parent_game_id, fork_step
+from games
+where id = ?`, id).Scan(&state, &stateVersion, &parentGameID, &forkStep)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, sql.ErrNoRows
 	}
@@ -299,6 +483,9 @@ func (s *Store) GetGame(id string) (*game.Game, error) {
 	if err := json.Unmarshal([]byte(state), &g); err != nil {
 		return nil, err
 	}
+	g.ID = id
+	g.ParentGameID = parentGameID.String
+	g.ForkStep = forkStep
 	g.StateVersion = stateVersion
 	game.NormalizeGame(&g)
 	snapshots, err := s.Snapshots(id)
@@ -311,10 +498,11 @@ func (s *Store) GetGame(id string) (*game.Game, error) {
 
 func (s *Store) ListGames() ([]game.GameSummary, error) {
 	rows, err := s.db.Query(`
-select g.id, g.state_json, g.state_version, g.created_at, g.updated_at, count(s.action_index)
+select g.id, g.state_json, g.state_version, g.parent_game_id, g.fork_step,
+       g.created_at, g.updated_at, count(gs.step_index)
 from games g
-left join snapshots s on s.game_id = g.id
-group by g.id, g.state_json, g.state_version, g.created_at, g.updated_at
+left join game_steps gs on gs.game_id = g.id
+group by g.id, g.state_json, g.state_version, g.parent_game_id, g.fork_step, g.created_at, g.updated_at
 order by g.updated_at desc`)
 	if err != nil {
 		return nil, err
@@ -324,38 +512,88 @@ order by g.updated_at desc`)
 	out := make([]game.GameSummary, 0)
 	for rows.Next() {
 		var id, state, created, updated string
+		var parentGameID sql.NullString
 		var stateVersion int64
-		var snapshots int
-		if err := rows.Scan(&id, &state, &stateVersion, &created, &updated, &snapshots); err != nil {
+		var forkStep, snapshots int
+		if err := rows.Scan(&id, &state, &stateVersion, &parentGameID, &forkStep, &created, &updated, &snapshots); err != nil {
 			return nil, err
 		}
 		var g game.Game
 		if err := json.Unmarshal([]byte(state), &g); err != nil {
 			return nil, err
 		}
+		g.ID = id
+		g.ParentGameID = parentGameID.String
+		g.ForkStep = forkStep
 		g.StateVersion = stateVersion
 		game.NormalizeGame(&g)
+		player1Race, player1Points := summarizePlayer(g, 1)
+		player2Race, player2Points := summarizePlayer(g, 2)
+		status := "active"
+		if g.WinnerPlayerID != 0 {
+			status = "complete"
+		}
 		out = append(out, game.GameSummary{
-			ID:            id,
-			StateVersion:  stateVersion,
-			CreatedAt:     created,
-			UpdatedAt:     updated,
-			Round:         g.Round,
-			Phase:         g.Phase,
-			ActivePlayer:  g.ActivePlayer,
-			BattlemapID:   g.Battlemap.ID,
-			Battlemap:     g.Battlemap.Name,
-			ActionCount:   len(g.ActionHistory),
-			SnapshotCount: snapshots,
+			ID:             id,
+			StateVersion:   stateVersion,
+			ParentGameID:   parentGameID.String,
+			ForkStep:       forkStep,
+			CreatedAt:      created,
+			UpdatedAt:      updated,
+			Status:         status,
+			WinnerPlayerID: g.WinnerPlayerID,
+			Round:          g.Round,
+			Phase:          g.Phase,
+			ActivePlayer:   g.ActivePlayer,
+			BattlemapID:    g.Battlemap.ID,
+			Battlemap:      g.Battlemap.Name,
+			ActionCount:    len(g.ActionHistory),
+			SnapshotCount:  snapshots,
+			Player1Race:    player1Race,
+			Player1Points:  player1Points,
+			Player2Race:    player2Race,
+			Player2Points:  player2Points,
 		})
 	}
 	return out, rows.Err()
+}
+
+func summarizePlayer(g game.Game, playerID int) (string, int) {
+	races := make([]string, 0, 1)
+	points := 0
+	for _, unit := range g.Units {
+		if unit.PlayerID != playerID {
+			continue
+		}
+		races = appendUniqueRace(races, unit.Race)
+		for _, mini := range unit.Minis {
+			races = appendUniqueRace(races, mini.Race)
+			points += mini.Stats.Pts
+		}
+	}
+	return strings.Join(races, ", "), points
+}
+
+func appendUniqueRace(races []string, race string) []string {
+	race = strings.TrimSpace(race)
+	if race == "" {
+		return races
+	}
+	for _, existing := range races {
+		if strings.EqualFold(existing, race) {
+			return races
+		}
+	}
+	return append(races, race)
 }
 
 func (s *Store) SaveMutation(g *game.Game, actionIndex int, before string, expectedStateVersion int64) error {
 	s.mutationMu.Lock()
 	defer s.mutationMu.Unlock()
 
+	// before is retained in the API for callers that still capture a pre-action
+	// state, but normalized history links only the post-action state.
+	_ = before
 	b, err := json.Marshal(g)
 	if err != nil {
 		return err
@@ -365,15 +603,12 @@ func (s *Store) SaveMutation(g *game.Game, actionIndex int, before string, expec
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`
-insert or replace into snapshots(game_id, action_index, state_json, created_at)
-values (?, ?, ?, ?)`, g.ID, actionIndex, before, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
-		return err
-	}
+	timestamp := time.Now().UTC().Format(time.RFC3339Nano)
 	result, err := tx.Exec(`
-update games set state_json = ?, state_version = ?, updated_at = ?
+update games
+set state_json = ?, state_version = ?, parent_game_id = ?, fork_step = ?, updated_at = ?
 where id = ? and state_version = ?`,
-		string(b), g.StateVersion, time.Now().UTC().Format(time.RFC3339Nano), g.ID, expectedStateVersion)
+		string(b), g.StateVersion, nullableHash(g.ParentGameID), g.ForkStep, timestamp, g.ID, expectedStateVersion)
 	if err != nil {
 		return err
 	}
@@ -383,6 +618,9 @@ where id = ? and state_version = ?`,
 	}
 	if updated != 1 {
 		return ErrStateConflict
+	}
+	if err := insertLinkedStep(tx, g.ID, actionIndex+1, string(b), timestamp, false); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -391,6 +629,10 @@ func (s *Store) SaveRewind(g *game.Game, actionIndex int, expectedStateVersion i
 	s.mutationMu.Lock()
 	defer s.mutationMu.Unlock()
 
+	step := normalizedStep(actionIndex)
+	if step < 0 {
+		return fmt.Errorf("invalid rewind step %d", actionIndex)
+	}
 	b, err := json.Marshal(g)
 	if err != nil {
 		return err
@@ -401,9 +643,11 @@ func (s *Store) SaveRewind(g *game.Game, actionIndex int, expectedStateVersion i
 	}
 	defer tx.Rollback()
 	result, err := tx.Exec(`
-update games set state_json = ?, state_version = ?, updated_at = ?
+update games
+set state_json = ?, state_version = ?, parent_game_id = ?, fork_step = ?, updated_at = ?
 where id = ? and state_version = ?`,
-		string(b), g.StateVersion, time.Now().UTC().Format(time.RFC3339Nano), g.ID, expectedStateVersion)
+		string(b), g.StateVersion, nullableHash(g.ParentGameID), g.ForkStep,
+		time.Now().UTC().Format(time.RFC3339Nano), g.ID, expectedStateVersion)
 	if err != nil {
 		return err
 	}
@@ -414,8 +658,80 @@ where id = ? and state_version = ?`,
 	if updated != 1 {
 		return ErrStateConflict
 	}
-	if _, err := tx.Exec(`delete from snapshots where game_id = ? and action_index > ?`, g.ID, actionIndex); err != nil {
+	if _, err := tx.Exec(`delete from game_steps where game_id = ? and step_index > ?`, g.ID, step); err != nil {
 		return err
+	}
+	if err := deleteOrphanSteps(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) ForkGame(sourceID string, step int, fork *game.Game, expectedStateVersion int64) error {
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+
+	if fork == nil {
+		return errors.New("fork game is required")
+	}
+	step = normalizedStep(step)
+	if step < 0 {
+		return fmt.Errorf("invalid fork step %d", step)
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var sourceStateVersion int64
+	if err := tx.QueryRow(`select state_version from games where id = ?`, sourceID).Scan(&sourceStateVersion); err != nil {
+		return err
+	}
+	if sourceStateVersion != expectedStateVersion {
+		return ErrStateConflict
+	}
+	var linkedStepID int64
+	if err := tx.QueryRow(`
+select step_id
+from game_steps
+where game_id = ? and step_index = ?`, sourceID, step).Scan(&linkedStepID); err != nil {
+		return err
+	}
+
+	now := time.Now().UTC()
+	if fork.CreatedAt.IsZero() {
+		fork.CreatedAt = now
+	}
+	fork.ParentGameID = sourceID
+	fork.ForkStep = step
+	fork.StateVersion = sourceStateVersion + 1
+	state, err := json.Marshal(fork)
+	if err != nil {
+		return err
+	}
+	timestamp := now.Format(time.RFC3339Nano)
+	if _, err := tx.Exec(`
+insert into games(id, state_json, state_version, parent_game_id, fork_step, created_at, updated_at)
+values (?, ?, ?, ?, ?, ?, ?)`,
+		fork.ID, string(state), fork.StateVersion, sourceID, step,
+		fork.CreatedAt.Format(time.RFC3339Nano), timestamp); err != nil {
+		return err
+	}
+	result, err := tx.Exec(`
+insert into game_steps(game_id, step_index, step_id)
+select ?, step_index, step_id
+from game_steps
+where game_id = ? and step_index <= ?`, fork.ID, sourceID, step)
+	if err != nil {
+		return err
+	}
+	linked, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if linked == 0 {
+		return sql.ErrNoRows
 	}
 	return tx.Commit()
 }
@@ -432,28 +748,63 @@ func (s *Store) SaveSnapshot(gameID string, actionIndex int, state string) error
 	s.mutationMu.Lock()
 	defer s.mutationMu.Unlock()
 
-	_, err := s.db.Exec(`
-insert or replace into snapshots(game_id, action_index, state_json, created_at)
-values (?, ?, ?, ?)`, gameID, actionIndex, state, time.Now().UTC().Format(time.RFC3339Nano))
-	return err
+	step := normalizedStep(actionIndex)
+	if step < 0 {
+		return fmt.Errorf("invalid snapshot step %d", actionIndex)
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := insertLinkedStep(tx, gameID, step, state, time.Now().UTC().Format(time.RFC3339Nano), true); err != nil {
+		return err
+	}
+	if err := deleteOrphanSteps(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) DeleteSnapshotsAfter(gameID string, actionIndex int) error {
 	s.mutationMu.Lock()
 	defer s.mutationMu.Unlock()
 
-	_, err := s.db.Exec(`delete from snapshots where game_id = ? and action_index > ?`, gameID, actionIndex)
-	return err
+	step := normalizedStep(actionIndex)
+	if step < 0 {
+		return fmt.Errorf("invalid snapshot step %d", actionIndex)
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`delete from game_steps where game_id = ? and step_index > ?`, gameID, step); err != nil {
+		return err
+	}
+	if err := deleteOrphanSteps(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) Snapshot(gameID string, actionIndex int) (string, error) {
 	var state string
-	err := s.db.QueryRow(`select state_json from snapshots where game_id = ? and action_index = ?`, gameID, actionIndex).Scan(&state)
+	err := s.db.QueryRow(`
+select s.state_json
+from game_steps gs
+join steps s on s.id = gs.step_id
+where gs.game_id = ? and gs.step_index = ?`, gameID, normalizedStep(actionIndex)).Scan(&state)
 	return state, err
 }
 
 func (s *Store) Snapshots(gameID string) ([]game.SnapshotRecord, error) {
-	rows, err := s.db.Query(`select action_index, state_json, created_at from snapshots where game_id = ? order by action_index`, gameID)
+	rows, err := s.db.Query(`
+select gs.step_index, s.state_json, s.created_at
+from game_steps gs
+join steps s on s.id = gs.step_id
+where gs.game_id = ?
+order by gs.step_index`, gameID)
 	if err != nil {
 		return nil, err
 	}
@@ -470,4 +821,11 @@ func (s *Store) Snapshots(gameID string) ([]game.SnapshotRecord, error) {
 		out = append(out, rec)
 	}
 	return out, rows.Err()
+}
+
+func normalizedStep(step int) int {
+	if step == -1 {
+		return 0
+	}
+	return step
 }

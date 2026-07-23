@@ -114,6 +114,8 @@ type UnitStats struct {
 
 type Game struct {
 	ID                  string               `json:"id"`
+	ParentGameID        string               `json:"parentGameId,omitempty"`
+	ForkStep            int                  `json:"forkStep"`
 	StateVersion        int64                `json:"stateVersion"`
 	Round               int                  `json:"round"`
 	ActivePlayer        int                  `json:"activePlayer"`
@@ -532,20 +534,31 @@ type APIResponse struct {
 	AccessToken    string                   `json:"accessToken,omitempty"`
 	PlayerAccess   []PlayerAccessCredential `json:"playerAccess,omitempty"`
 	AccessRequired bool                     `json:"accessRequired,omitempty"`
+	Timeline       []ActionRecord           `json:"timeline,omitempty"`
+	CurrentStep    int                      `json:"currentStep"`
+	ViewStep       int                      `json:"viewStep"`
 }
 
 type GameSummary struct {
-	ID            string `json:"id"`
-	StateVersion  int64  `json:"stateVersion"`
-	CreatedAt     string `json:"createdAt"`
-	UpdatedAt     string `json:"updatedAt"`
-	Round         int    `json:"round"`
-	Phase         string `json:"phase"`
-	ActivePlayer  int    `json:"activePlayer"`
-	BattlemapID   string `json:"battlemapId"`
-	Battlemap     string `json:"battlemap"`
-	ActionCount   int    `json:"actionCount"`
-	SnapshotCount int    `json:"snapshotCount"`
+	ID             string `json:"id"`
+	StateVersion   int64  `json:"stateVersion"`
+	ParentGameID   string `json:"parentGameId,omitempty"`
+	ForkStep       int    `json:"forkStep"`
+	CreatedAt      string `json:"createdAt"`
+	UpdatedAt      string `json:"updatedAt"`
+	Status         string `json:"status"`
+	WinnerPlayerID int    `json:"winnerPlayerId"`
+	Round          int    `json:"round"`
+	Phase          string `json:"phase"`
+	ActivePlayer   int    `json:"activePlayer"`
+	BattlemapID    string `json:"battlemapId"`
+	Battlemap      string `json:"battlemap"`
+	ActionCount    int    `json:"actionCount"`
+	SnapshotCount  int    `json:"snapshotCount"`
+	Player1Race    string `json:"player1Race"`
+	Player1Points  int    `json:"player1Points"`
+	Player2Race    string `json:"player2Race"`
+	Player2Points  int    `json:"player2Points"`
 }
 
 type ActivateRequest struct {
@@ -586,4 +599,9 @@ type ActionRequest struct {
 type RewindRequest struct {
 	ExpectedStateVersion int64 `json:"expectedStateVersion"`
 	ActionIndex          int   `json:"actionIndex"`
+}
+
+type ForkRequest struct {
+	ExpectedStateVersion int64 `json:"expectedStateVersion"`
+	Step                 int   `json:"step"`
 }

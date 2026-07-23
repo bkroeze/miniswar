@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -133,6 +134,63 @@ func TestGameEventsPublishesOverHTTP(t *testing.T) {
 	events := parseStateEvents(t, body.String())
 	if len(events) != 1 || events[0].id != strconv.FormatInt(g.StateVersion, 10) {
 		t.Fatalf("network event = %+v, want state version %d; body:\n%s", events, g.StateVersion, body.String())
+	}
+}
+
+func TestGameEventsMovesSourceSubscriptionToFork(t *testing.T) {
+	srv, source := newEventTestServer(t)
+	recorder, cancel, done := startEventStream(t, srv, source.ID, strconv.FormatInt(source.StateVersion, 10))
+	awaitEventFlush(t, recorder.flushed)
+
+	forkBody := fmt.Sprintf(`{"expectedStateVersion":%d,"step":0}`, source.StateVersion)
+	forkRecorder := rawRequest(srv.Routes(), http.MethodPost, "/api/games/"+source.ID+"/fork", forkBody)
+	if forkRecorder.Code != http.StatusCreated {
+		cancel()
+		awaitEventHandler(t, done)
+		t.Fatalf("fork status = %d: %s", forkRecorder.Code, forkRecorder.Body.String())
+	}
+	var forked game.APIResponse
+	if err := json.Unmarshal(forkRecorder.Body.Bytes(), &forked); err != nil {
+		cancel()
+		awaitEventHandler(t, done)
+		t.Fatal(err)
+	}
+	awaitEventFlush(t, recorder.flushed)
+
+	unit := firstUnplacedUnitForPlayer(forked.Game, forked.Game.ActivePlayer)
+	x, y := placementPoint(unit.PlayerID)
+	placementBody := fmt.Sprintf(`{"expectedStateVersion":%d,"playerId":%d,"unitId":%q,"x":%d,"y":%d}`, forked.StateVersion, unit.PlayerID, unit.ID, x, y)
+	placement := rawRequest(srv.Routes(), http.MethodPost, "/api/games/"+forked.Game.ID+"/placements", placementBody)
+	if placement.Code != http.StatusOK {
+		cancel()
+		awaitEventHandler(t, done)
+		t.Fatalf("child placement status = %d: %s", placement.Code, placement.Body.String())
+	}
+	awaitEventFlush(t, recorder.flushed)
+	cancel()
+	awaitEventHandler(t, done)
+
+	events := parseStateEvents(t, recorder.Body.String())
+	if len(events) != 2 {
+		t.Fatalf("got %d events, want fork and child mutation; body:\n%s", len(events), recorder.Body.String())
+	}
+	for index, event := range events {
+		var response game.APIResponse
+		if err := json.Unmarshal([]byte(event.data), &response); err != nil {
+			t.Fatal(err)
+		}
+		if response.Game == nil || response.Game.ID != forked.Game.ID {
+			t.Fatalf("event %d game = %#v, want child %q", index, response.Game, forked.Game.ID)
+		}
+		if index == 0 && (response.Game.ParentGameID != source.ID || len(response.Messages) != 1 || !strings.Contains(response.Messages[0], source.ID)) {
+			t.Fatalf("fork event lacks origin feedback: %#v", response)
+		}
+	}
+	if got := eventSubscriberCount(srv.events, source.ID); got != 0 {
+		t.Fatalf("source subscriber count after move = %d, want 0", got)
+	}
+	if got := eventSubscriberCount(srv.events, forked.Game.ID); got != 0 {
+		t.Fatalf("child subscriber count after disconnect = %d, want 0", got)
 	}
 }
 

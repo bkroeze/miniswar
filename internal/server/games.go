@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"time"
 
 	"miniswar/internal/game"
 )
@@ -206,8 +207,11 @@ func (s *Server) forkGame(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	accessRequired, authorized := s.authorizeGameMutation(w, r, source.ID)
-	if !authorized {
+	if req.PlayerID != 1 && req.PlayerID != 2 {
+		writeErrorMessage(w, http.StatusBadRequest, "playerId must be 1 or 2")
+		return
+	}
+	if !s.authorizePlayerMutation(w, r, source.ID, req.PlayerID) {
 		return
 	}
 	currentStep := len(source.ActionHistory)
@@ -218,8 +222,11 @@ func (s *Server) forkGame(w http.ResponseWriter, r *http.Request) {
 	if !requireStateVersion(w, source, req.ExpectedStateVersion) {
 		return
 	}
-	state, err := s.store.Snapshot(source.ID, req.Step)
-	if err != nil {
+	if source.PendingChoice != nil || source.PendingCombatChoice != nil {
+		writeErrorMessage(w, http.StatusBadRequest, "resolve the pending choice before requesting a fork")
+		return
+	}
+	if _, err := s.store.Snapshot(source.ID, req.Step); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			writeErrorMessage(w, http.StatusBadRequest, "game snapshot not found")
 			return
@@ -227,29 +234,52 @@ func (s *Server) forkGame(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	fork, err := game.Restore(state)
+	before, err := game.Snapshot(source)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	fork.ID, err = randomCredential("game_")
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
+	responderPlayerID := 3 - req.PlayerID
+	source.PendingForkRequest = &game.PendingForkRequest{
+		RequesterPlayerID: req.PlayerID,
+		ResponderPlayerID: responderPlayerID,
+		Step:              req.Step,
 	}
-	fork.ParentGameID = source.ID
-	fork.ForkStep = req.Step
-	fork.StateVersion = source.StateVersion + 1
-	if err := s.store.ForkGame(source.ID, req.Step, fork, req.ExpectedStateVersion); err != nil {
+	source.PendingChoice = &game.PendingChoice{
+		Kind:     "fork",
+		PlayerID: responderPlayerID,
+		Prompt:   fmt.Sprintf("Player %d requested a fork from step %d. Accept fork?", req.PlayerID, req.Step),
+		Options: []game.ChoiceOption{
+			{ID: game.ChoiceAccept, Label: "Accept fork"},
+			{ID: game.ChoiceDecline, Label: "Decline fork"},
+		},
+	}
+	message := fmt.Sprintf("Player %d requested a fork from step %d.", req.PlayerID, req.Step)
+	rec := game.ActionRecord{
+		Index:     len(source.ActionHistory),
+		Round:     source.Round,
+		Type:      game.ActionRequestFork,
+		PlayerID:  req.PlayerID,
+		Request:   req,
+		Result:    map[string]any{"pendingChoice": source.PendingChoice},
+		Messages:  []string{message},
+		CreatedAt: time.Now().UTC(),
+	}
+	source.ActionHistory = append(source.ActionHistory, rec)
+	source.StateVersion++
+	if err := s.persistMutation(source, rec.Index, before, req.ExpectedStateVersion); err != nil {
 		s.writeMutationError(w, source.ID, err)
 		return
 	}
-	message := fmt.Sprintf("Forked game %s at step %d.", source.ID, req.Step)
-	response := gameResponse(fork, nil, nil, []string{message})
+	accessRequired, err := s.store.GameAccessRequired(source.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	response := gameResponse(source, &rec, nil, []string{message})
 	response.AccessRequired = accessRequired
-	w.Header().Set("Location", "/api/games/"+fork.ID)
-	s.publishFork(source.ID, fork, []string{message})
-	writeJSON(w, http.StatusCreated, response)
+	s.publishGame(source)
+	writeJSON(w, http.StatusAccepted, response)
 }
 
 func (s *Server) placeUnit(w http.ResponseWriter, r *http.Request) {
@@ -341,6 +371,10 @@ func (s *Server) action(w http.ResponseWriter, r *http.Request) {
 	if !requireStateVersion(w, g, req.ExpectedStateVersion) {
 		return
 	}
+	if req.Type == game.ActionResolveChoice && g.PendingForkRequest != nil {
+		s.resolveForkChoice(w, g, req)
+		return
+	}
 	before, err := game.Snapshot(g)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
@@ -358,6 +392,86 @@ func (s *Server) action(w http.ResponseWriter, r *http.Request) {
 	}
 	s.publishGame(g)
 	writeJSON(w, http.StatusOK, gameResponse(g, rec, nil, rec.Messages))
+}
+
+func (s *Server) resolveForkChoice(w http.ResponseWriter, source *game.Game, req game.ActionRequest) {
+	pending := source.PendingForkRequest
+	if source.PendingChoice == nil || source.PendingChoice.Kind != "fork" || req.PlayerID != pending.ResponderPlayerID {
+		writeErrorMessage(w, http.StatusBadRequest, "fork decision belongs to the opposing player")
+		return
+	}
+	if req.Choice != game.ChoiceAccept && req.Choice != game.ChoiceDecline {
+		writeErrorMessage(w, http.StatusBadRequest, "fork choice must be accept or decline")
+		return
+	}
+	before, err := game.Snapshot(source)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	state, err := s.store.Snapshot(source.ID, pending.Step)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	source.PendingChoice = nil
+	source.PendingForkRequest = nil
+	accepted := req.Choice == game.ChoiceAccept
+	message := fmt.Sprintf("Player %d %s the fork request.", req.PlayerID, map[bool]string{true: "accepted", false: "declined"}[accepted])
+	rec := game.ActionRecord{
+		Index:     len(source.ActionHistory),
+		Round:     source.Round,
+		Type:      game.ActionResolveChoice,
+		PlayerID:  req.PlayerID,
+		Request:   req,
+		Result:    map[string]any{"kind": "fork", "choice": req.Choice},
+		Messages:  []string{message},
+		CreatedAt: time.Now().UTC(),
+	}
+	source.ActionHistory = append(source.ActionHistory, rec)
+	source.StateVersion++
+	if !accepted {
+		source.ActivePlayer = pending.RequesterPlayerID
+		if source.CurrentActivation != nil && source.CurrentActivation.PlayerID != pending.RequesterPlayerID {
+			source.CurrentActivation = nil
+			if source.Phase != "setup" && source.Phase != "complete" {
+				source.Phase = "awaiting_activation"
+			}
+		}
+		if err := s.persistMutation(source, rec.Index, before, req.ExpectedStateVersion); err != nil {
+			s.writeMutationError(w, source.ID, err)
+			return
+		}
+		s.publishGame(source)
+		writeJSON(w, http.StatusOK, gameResponse(source, &rec, nil, rec.Messages))
+		return
+	}
+
+	fork, err := game.Restore(state)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	fork.ID, err = randomCredential("game_")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	if err := s.store.AcceptFork(source, rec.Index, fork, pending.Step, req.ExpectedStateVersion); err != nil {
+		s.writeMutationError(w, source.ID, err)
+		return
+	}
+	accessRequired, err := s.store.GameAccessRequired(fork.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	message = fmt.Sprintf("Forked game %s at step %d after player %d accepted.", source.ID, pending.Step, req.PlayerID)
+	response := gameResponse(fork, nil, nil, []string{message})
+	response.AccessRequired = accessRequired
+	w.Header().Set("Location", "/api/games/"+fork.ID)
+	s.publishFork(source.ID, fork, []string{message})
+	writeJSON(w, http.StatusCreated, response)
 }
 
 func (s *Server) actions(w http.ResponseWriter, r *http.Request) {

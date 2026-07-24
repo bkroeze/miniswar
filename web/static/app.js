@@ -244,7 +244,11 @@ function createMiniswarApp() {
               if (generation !== this.gameEventGeneration || this.game?.id !== gameId) return;
               this.messages = [...(response.messages || []), ...(response.errors || [])];
             } else {
-              this.applyTimelineFromResponse(response);
+              const applied = this.applyTimelineFromResponse(response);
+              if (applied && this.viewStep > this.currentStep) {
+                await this.setGameFromResponse(response, { resetSelection: true });
+                this.messages = ["The viewed history step was removed; showing the latest surviving step."];
+              }
             }
             continue;
           }
@@ -871,10 +875,19 @@ function createMiniswarApp() {
       return Boolean(this.game?.id && this.viewStep >= 0 && this.viewStep < this.currentStep);
     },
 
+    forkRequesterPlayerId(gameId) {
+      if (this.assignedPlayerId === 1 || this.assignedPlayerId === 2) return this.assignedPlayerId;
+      const cached = this.cachedPlayerAccessEntries(gameId);
+      if (cached.length === 1) return cached[0].playerId;
+      const current = Number(this.currentTurnPlayerId() || this.game?.activePlayer);
+      return current === 1 || current === 2 ? current : 1;
+    },
+
     async forkHere() {
       if (!this.canForkViewedStep()) return;
       const sourceGameId = this.game.id;
       const step = this.viewStep;
+      const playerId = this.forkRequesterPlayerId(sourceGameId);
       const token = this.preferredPlayerAccessToken(sourceGameId);
       const headers = token ? { Authorization: `Bearer ${token}` } : {};
       this.forkLoading = true;
@@ -884,6 +897,7 @@ function createMiniswarApp() {
           headers,
           body: JSON.stringify({
             expectedStateVersion: this.timelineStateVersion,
+            playerId,
             step,
           }),
         });
@@ -891,7 +905,6 @@ function createMiniswarApp() {
           this.messages = [...(response.messages || []), ...(response.errors || [])];
           return;
         }
-        this.copyPlayerAccessTokens(sourceGameId, response.game.id);
         await this.setGameFromResponse(response, { resetSelection: true });
         this.messages = [...(response.messages || []), ...(response.errors || [])];
       } catch {
@@ -1797,6 +1810,9 @@ function createMiniswarApp() {
     },
 
     applyTimelineFromResponse(response) {
+      const latestStateVersion = Number(response.stateVersion ?? response.game?.stateVersion);
+      const sameGame = !this.game?.id || !response.game?.id || response.game.id === this.game.id;
+      if (sameGame && Number.isFinite(latestStateVersion) && latestStateVersion < this.timelineStateVersion) return false;
       if (Object.prototype.hasOwnProperty.call(response, "accessRequired")) {
         this.gameAccessRequired = Boolean(response.accessRequired);
       } else if (response.game?.id && response.game.id !== this.game?.id) {
@@ -1805,9 +1821,6 @@ function createMiniswarApp() {
       if (response.playerId !== undefined && response.playerId !== null) {
         this.assignedPlayerId = Number(response.playerId);
       }
-      const latestStateVersion = Number(response.stateVersion ?? response.game?.stateVersion);
-      const sameGame = !this.game?.id || !response.game?.id || response.game.id === this.game.id;
-      if (sameGame && Number.isFinite(latestStateVersion) && latestStateVersion < this.timelineStateVersion) return;
       const nextTimeline = Array.isArray(response.timeline)
         ? response.timeline
         : (response.game?.actionHistory || []);
@@ -1819,10 +1832,11 @@ function createMiniswarApp() {
       if (Number.isFinite(latestStateVersion) && latestStateVersion >= 0) {
         this.timelineStateVersion = latestStateVersion;
       }
+      return true;
     },
 
     async setGameFromResponse(response, options = {}) {
-      this.applyTimelineFromResponse(response);
+      if (!this.applyTimelineFromResponse(response)) return false;
       const responseViewStep = Number(response.viewStep);
       this.viewStep = Number.isInteger(responseViewStep) && responseViewStep >= 0
         ? responseViewStep
@@ -1838,6 +1852,7 @@ function createMiniswarApp() {
       await this.$nextTick();
       this.renderOverlays();
       this.startGameEvents();
+      return true;
     },
 
     async setGame(game, options = {}) {

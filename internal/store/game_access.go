@@ -2,7 +2,6 @@ package store
 
 import (
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"time"
 
@@ -25,7 +24,7 @@ func (s *Store) CreateGame(g *game.Game, initialSnapshot string, access []GamePl
 	if g.StateVersion <= 0 {
 		g.StateVersion = 1
 	}
-	state, err := json.Marshal(g)
+	state, err := game.Snapshot(g)
 	if err != nil {
 		return err
 	}
@@ -44,7 +43,7 @@ func (s *Store) CreateGame(g *game.Game, initialSnapshot string, access []GamePl
 	if _, err := tx.Exec(`
 insert into games(id, state_json, state_version, parent_game_id, fork_step, created_at, updated_at)
 values (?, ?, ?, ?, ?, ?, ?)`,
-		g.ID, string(state), g.StateVersion, nullableHash(g.ParentGameID), g.ForkStep,
+		g.ID, state, g.StateVersion, nullableHash(g.ParentGameID), g.ForkStep,
 		g.CreatedAt.Format(time.RFC3339Nano), timestamp); err != nil {
 		return err
 	}
@@ -53,8 +52,8 @@ values (?, ?, ?, ?, ?, ?, ?)`,
 	}
 	for _, player := range access {
 		if _, err := tx.Exec(`
-insert into game_player_access(game_id, player_id, control, join_key_hash, access_token_hash, joined_at, created_at, updated_at)
-values (?, ?, ?, ?, ?, ?, ?, ?)`, g.ID, player.PlayerID, player.Control, nullableHash(player.JoinKeyHash), nullableHash(player.AccessTokenHash), nullableTime(player.JoinedAt), timestamp, timestamp); err != nil {
+insert into game_player_access(game_id, selected_game_id, player_id, control, join_key_hash, access_token_hash, joined_at, created_at, updated_at)
+values (?, ?, ?, ?, ?, ?, ?, ?, ?)`, g.ID, g.ID, player.PlayerID, player.Control, nullableHash(player.JoinKeyHash), nullableHash(player.AccessTokenHash), nullableTime(player.JoinedAt), timestamp, timestamp); err != nil {
 			return err
 		}
 	}
@@ -73,7 +72,7 @@ set redemption_key_hash = coalesce(redemption_key_hash, ?), access_token_hash = 
 where join_key_hash = ?
   and (redemption_key_hash is null or redemption_key_hash = ?)
   and (access_token_hash is null or access_token_hash = ?)
-returning game_id, player_id, control, joined_at`, redemptionKeyHash, accessTokenHash, joinedAt, joinedAt, joinKeyHash, redemptionKeyHash, accessTokenHash).Scan(
+returning coalesce(selected_game_id, game_id), player_id, control, joined_at`, redemptionKeyHash, accessTokenHash, joinedAt, joinedAt, joinKeyHash, redemptionKeyHash, accessTokenHash).Scan(
 		&access.GameID, &access.PlayerID, &access.Control, &access.JoinedAt,
 	)
 	if err != nil {
@@ -87,28 +86,9 @@ func (s *Store) GamePlayerAccessByTokenHash(accessTokenHash string) (GamePlayerA
 	var access GamePlayerAccess
 	var tokenHash, joinedAt sql.NullString
 	err := s.db.QueryRow(`
-with recursive credential(game_id, player_id, control, access_token_hash, joined_at) as (
-  select game_id, player_id, control, access_token_hash, joined_at
-  from game_player_access
-  where access_token_hash = ?
-),
-descendants(game_id) as (
-  select game_id from credential
-  union
-  select g.id
-  from games g
-  join descendants d on g.parent_game_id = d.game_id
-)
-select d.game_id, c.player_id, c.control, c.access_token_hash, c.joined_at
-from descendants d
-join games g on g.id = d.game_id
-cross join credential c
-order by strftime('%s', g.updated_at) desc,
-         case when instr(g.updated_at, '.') > 0
-              then cast('0.' || substr(g.updated_at, instr(g.updated_at, '.') + 1) as real)
-              else 0 end desc,
-         g.rowid desc
-limit 1`, accessTokenHash).Scan(
+select coalesce(selected_game_id, game_id), player_id, control, access_token_hash, joined_at
+from game_player_access
+where access_token_hash = ?`, accessTokenHash).Scan(
 		&access.GameID, &access.PlayerID, &access.Control, &tokenHash, &joinedAt,
 	)
 	if err != nil {

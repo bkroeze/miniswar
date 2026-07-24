@@ -141,6 +141,7 @@ create table if not exists game_steps (
 create index if not exists game_steps_step_id on game_steps(step_id);
 create table if not exists game_player_access (
   game_id text not null references games(id) on delete cascade,
+  selected_game_id text references games(id),
   player_id integer not null check (player_id in (1, 2)),
   control text not null check (control in ('human', 'remote')),
   join_key_hash text,
@@ -242,6 +243,7 @@ create table if not exists army_units (
 		{"games", "parent_game_id", `alter table games add column parent_game_id text`},
 		{"games", "fork_step", `alter table games add column fork_step integer not null default 0`},
 		{"game_player_access", "redemption_key_hash", `alter table game_player_access add column redemption_key_hash text`},
+		{"game_player_access", "selected_game_id", `alter table game_player_access add column selected_game_id text references games(id)`},
 		{"army_template_units", "attached_to_unit_id", `alter table army_template_units add column attached_to_unit_id text`},
 		{"army_units", "attached_to_unit_id", `alter table army_units add column attached_to_unit_id text`},
 	} {
@@ -432,7 +434,7 @@ func (s *Store) SaveGame(g *game.Game) error {
 	if g.StateVersion <= 0 {
 		g.StateVersion = 1
 	}
-	b, err := json.Marshal(g)
+	state, err := game.Snapshot(g)
 	if err != nil {
 		return err
 	}
@@ -451,11 +453,11 @@ on conflict(id) do update set
   parent_game_id = excluded.parent_game_id,
   fork_step = excluded.fork_step,
   updated_at = excluded.updated_at`,
-		g.ID, string(b), g.StateVersion, nullableHash(g.ParentGameID), g.ForkStep,
+		g.ID, state, g.StateVersion, nullableHash(g.ParentGameID), g.ForkStep,
 		g.CreatedAt.Format(time.RFC3339Nano), now); err != nil {
 		return err
 	}
-	if err := insertLinkedStep(tx, g.ID, len(g.ActionHistory), string(b), now, true); err != nil {
+	if err := insertLinkedStep(tx, g.ID, len(g.ActionHistory), state, now, true); err != nil {
 		return err
 	}
 	if err := deleteOrphanSteps(tx); err != nil {
@@ -530,7 +532,7 @@ order by g.updated_at desc`)
 		player1Race, player1Points := summarizePlayer(g, 1)
 		player2Race, player2Points := summarizePlayer(g, 2)
 		status := "active"
-		if g.WinnerPlayerID != 0 {
+		if g.Phase == "complete" {
 			status = "complete"
 		}
 		out = append(out, game.GameSummary{
@@ -594,7 +596,7 @@ func (s *Store) SaveMutation(g *game.Game, actionIndex int, before string, expec
 	// before is retained in the API for callers that still capture a pre-action
 	// state, but normalized history links only the post-action state.
 	_ = before
-	b, err := json.Marshal(g)
+	state, err := game.Snapshot(g)
 	if err != nil {
 		return err
 	}
@@ -608,7 +610,7 @@ func (s *Store) SaveMutation(g *game.Game, actionIndex int, before string, expec
 update games
 set state_json = ?, state_version = ?, parent_game_id = ?, fork_step = ?, updated_at = ?
 where id = ? and state_version = ?`,
-		string(b), g.StateVersion, nullableHash(g.ParentGameID), g.ForkStep, timestamp, g.ID, expectedStateVersion)
+		state, g.StateVersion, nullableHash(g.ParentGameID), g.ForkStep, timestamp, g.ID, expectedStateVersion)
 	if err != nil {
 		return err
 	}
@@ -619,7 +621,7 @@ where id = ? and state_version = ?`,
 	if updated != 1 {
 		return ErrStateConflict
 	}
-	if err := insertLinkedStep(tx, g.ID, actionIndex+1, string(b), timestamp, false); err != nil {
+	if err := insertLinkedStep(tx, g.ID, actionIndex+1, state, timestamp, false); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -633,7 +635,7 @@ func (s *Store) SaveRewind(g *game.Game, actionIndex int, expectedStateVersion i
 	if step < 0 {
 		return fmt.Errorf("invalid rewind step %d", actionIndex)
 	}
-	b, err := json.Marshal(g)
+	state, err := game.Snapshot(g)
 	if err != nil {
 		return err
 	}
@@ -646,7 +648,7 @@ func (s *Store) SaveRewind(g *game.Game, actionIndex int, expectedStateVersion i
 update games
 set state_json = ?, state_version = ?, parent_game_id = ?, fork_step = ?, updated_at = ?
 where id = ? and state_version = ?`,
-		string(b), g.StateVersion, nullableHash(g.ParentGameID), g.ForkStep,
+		state, g.StateVersion, nullableHash(g.ParentGameID), g.ForkStep,
 		time.Now().UTC().Format(time.RFC3339Nano), g.ID, expectedStateVersion)
 	if err != nil {
 		return err
@@ -700,13 +702,11 @@ where game_id = ? and step_index = ?`, sourceID, step).Scan(&linkedStepID); err 
 	}
 
 	now := time.Now().UTC()
-	if fork.CreatedAt.IsZero() {
-		fork.CreatedAt = now
-	}
+	fork.CreatedAt = now
 	fork.ParentGameID = sourceID
 	fork.ForkStep = step
 	fork.StateVersion = sourceStateVersion + 1
-	state, err := json.Marshal(fork)
+	state, err := game.Snapshot(fork)
 	if err != nil {
 		return err
 	}
@@ -714,7 +714,7 @@ where game_id = ? and step_index = ?`, sourceID, step).Scan(&linkedStepID); err 
 	if _, err := tx.Exec(`
 insert into games(id, state_json, state_version, parent_game_id, fork_step, created_at, updated_at)
 values (?, ?, ?, ?, ?, ?, ?)`,
-		fork.ID, string(state), fork.StateVersion, sourceID, step,
+		fork.ID, state, fork.StateVersion, sourceID, step,
 		fork.CreatedAt.Format(time.RFC3339Nano), timestamp); err != nil {
 		return err
 	}
@@ -732,6 +732,113 @@ where game_id = ? and step_index <= ?`, fork.ID, sourceID, step)
 	}
 	if linked == 0 {
 		return sql.ErrNoRows
+	}
+	if _, err := tx.Exec(`
+with recursive lineage(game_id, parent_game_id) as (
+  select id, parent_game_id from games where id = ?
+  union all
+  select g.id, g.parent_game_id
+  from games g
+  join lineage l on g.id = l.parent_game_id
+)
+update game_player_access
+set selected_game_id = ?, updated_at = ?
+where game_id in (select game_id from lineage)`, sourceID, fork.ID, timestamp); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) AcceptFork(source *game.Game, actionIndex int, fork *game.Game, step int, expectedStateVersion int64) error {
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+
+	if source == nil || fork == nil {
+		return errors.New("source and fork games are required")
+	}
+	step = normalizedStep(step)
+	if step < 0 {
+		return fmt.Errorf("invalid fork step %d", step)
+	}
+	sourceState, err := game.Snapshot(source)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	now := time.Now().UTC()
+	timestamp := now.Format(time.RFC3339Nano)
+	result, err := tx.Exec(`
+update games
+set state_json = ?, state_version = ?, updated_at = ?
+where id = ? and state_version = ?`,
+		sourceState, source.StateVersion, timestamp, source.ID, expectedStateVersion)
+	if err != nil {
+		return err
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if updated != 1 {
+		return ErrStateConflict
+	}
+	if err := insertLinkedStep(tx, source.ID, actionIndex+1, sourceState, timestamp, false); err != nil {
+		return err
+	}
+	var linkedStepID int64
+	if err := tx.QueryRow(`
+select step_id
+from game_steps
+where game_id = ? and step_index = ?`, source.ID, step).Scan(&linkedStepID); err != nil {
+		return err
+	}
+
+	fork.CreatedAt = now
+	fork.ParentGameID = source.ID
+	fork.ForkStep = step
+	fork.StateVersion = source.StateVersion
+	forkState, err := game.Snapshot(fork)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+insert into games(id, state_json, state_version, parent_game_id, fork_step, created_at, updated_at)
+values (?, ?, ?, ?, ?, ?, ?)`,
+		fork.ID, forkState, fork.StateVersion, source.ID, step, timestamp, timestamp); err != nil {
+		return err
+	}
+	linked, err := tx.Exec(`
+insert into game_steps(game_id, step_index, step_id)
+select ?, step_index, step_id
+from game_steps
+where game_id = ? and step_index <= ?`, fork.ID, source.ID, step)
+	if err != nil {
+		return err
+	}
+	count, err := linked.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count == 0 {
+		return sql.ErrNoRows
+	}
+	if _, err := tx.Exec(`
+with recursive lineage(game_id, parent_game_id) as (
+  select id, parent_game_id from games where id = ?
+  union all
+  select g.id, g.parent_game_id
+  from games g
+  join lineage l on g.id = l.parent_game_id
+)
+update game_player_access
+set selected_game_id = ?, updated_at = ?
+where game_id in (select game_id from lineage)`, source.ID, fork.ID, timestamp); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

@@ -184,6 +184,16 @@ func TestOpenAPIRoute(t *testing.T) {
 			t.Fatalf("OpenAPI setup schema is missing independent player source %q", mixedSetupRequirement)
 		}
 	}
+	for _, contractRequirement := range []string{
+		"required: [id, forkStep, round, phase, activePlayer]",
+		"parentGameId:",
+		"pendingForkRequest:",
+		"required: [expectedStateVersion, playerId, step]",
+	} {
+		if !strings.Contains(body, contractRequirement) {
+			t.Fatalf("OpenAPI contract is missing %q", contractRequirement)
+		}
+	}
 }
 
 func previewTestGame(t *testing.T) (*store.Store, *game.Engine, *game.Game) {

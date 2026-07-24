@@ -300,13 +300,13 @@ paths:
     post:
       tags: [Games]
       operationId: forkGame
-      summary: Fork a game at a viewed step
+      summary: Request a fork at a viewed step
       description: |
-        Atomically creates a child game at `step` while sharing the source game's immutable
-        step rows through that point. `expectedStateVersion` must be the source game's latest
-        version, even when the selected step is historical. Protected games accept any seat
-        bearer credential inherited from an ancestor. Source SSE subscribers receive a state
-        event naming the child game so they can transfer cached credentials and resubscribe.
+        Records a pending fork request for the opposing player. `expectedStateVersion` must
+        be the source game's latest version, even when the selected step is historical.
+        The opponent resolves the returned `resolve_choice` decision with `accept` or
+        `decline`. Acceptance atomically creates the child and moves both player sessions;
+        decline returns control to the requester on the source game.
       security:
         - PlayerBearer: []
         - {}
@@ -317,13 +317,8 @@ paths:
             schema:
               $ref: '#/components/schemas/ForkRequest'
       responses:
-        '201':
-          description: Child game created at the requested step.
-          headers:
-            Location:
-              description: API URL of the child game.
-              schema:
-                type: string
+        '202':
+          description: Fork request recorded for the opposing player.
           content:
             application/json:
               schema:
@@ -569,7 +564,7 @@ paths:
                     value: |
                       id: 12
                       event: state
-                      data: {"ok":true,"stateVersion":12,"game":{"id":"game-1","round":2,"phase":"play","activePlayer":1},"decision":{"kind":"action","playerId":1,"unitId":"unit-1","prompt":"Choose an action.","method":"POST","endpoint":"/api/games/game-1/actions","options":[]},"messages":[]}
+                      data: {"ok":true,"stateVersion":12,"game":{"id":"game-1","forkStep":0,"round":2,"phase":"play","activePlayer":1},"decision":{"kind":"action","playerId":1,"unitId":"unit-1","prompt":"Choose an action.","method":"POST","endpoint":"/api/games/game-1/actions","options":[]},"messages":[]}
 
         '400':
           $ref: '#/components/responses/BadRequest'
@@ -901,10 +896,15 @@ components:
     ForkRequest:
       type: object
       additionalProperties: false
-      required: [expectedStateVersion, step]
+      required: [expectedStateVersion, playerId, step]
       properties:
         expectedStateVersion:
           $ref: '#/components/schemas/ExpectedStateVersion'
+        playerId:
+          type: integer
+          minimum: 1
+          maximum: 2
+          description: Player requesting the fork; the opposing player must decide.
         step:
           type: integer
           minimum: 0
@@ -924,6 +924,7 @@ components:
         - discorporate
         - fire_breath
         - poisonous_breath
+        - request_fork
     PlayerControl:
       type: string
       enum: [human, remote]
@@ -1248,11 +1249,17 @@ components:
     StateEventGame:
       type: object
       additionalProperties: false
-      required: [id, round, phase, activePlayer]
+      required: [id, forkStep, round, phase, activePlayer]
       properties:
         id:
           type: string
           minLength: 1
+        parentGameId:
+          type: string
+          minLength: 1
+        forkStep:
+          type: integer
+          minimum: 0
         round:
           type: integer
           minimum: 1
@@ -1493,6 +1500,8 @@ components:
           $ref: '#/components/schemas/PendingCombatChoice'
         pendingChoice:
           $ref: '#/components/schemas/PendingChoice'
+        pendingForkRequest:
+          $ref: '#/components/schemas/PendingForkRequest'
         commandChain:
           $ref: '#/components/schemas/CommandChain'
         stagedResolution:
@@ -1714,6 +1723,14 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ChoiceOption'
+    PendingForkRequest:
+      type: object
+      additionalProperties: false
+      required: [requesterPlayerId, responderPlayerId, step]
+      properties:
+        requesterPlayerId: {type: integer, minimum: 1, maximum: 2}
+        responderPlayerId: {type: integer, minimum: 1, maximum: 2}
+        step: {type: integer, minimum: 0}
     ChoiceOption:
       type: object
       additionalProperties: false
@@ -1811,6 +1828,7 @@ components:
             - $ref: '#/components/schemas/PlacementRequest'
             - $ref: '#/components/schemas/ActivateRequest'
             - $ref: '#/components/schemas/ActionRequest'
+            - $ref: '#/components/schemas/ForkRequest'
         result:
           $ref: '#/components/schemas/ActionResult'
         messages:

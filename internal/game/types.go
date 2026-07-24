@@ -15,7 +15,9 @@ const (
 	ActionDiscorporate    = "discorporate"
 	ActionFireBreath      = "fire_breath"
 	ActionPoisonousBreath = "poisonous_breath"
+	ActionRequestFork     = "request_fork"
 
+	ChoiceAccept  = "accept"
 	ChoiceDecline = "decline"
 
 	PlayerControlHuman  = "human"
@@ -135,6 +137,7 @@ type Game struct {
 	Engagements         []CombatEngagement   `json:"engagements,omitempty"`
 	PendingCombatChoice *PendingCombatChoice `json:"pendingCombatChoice,omitempty"`
 	PendingChoice       *PendingChoice       `json:"pendingChoice,omitempty"`
+	PendingForkRequest  *PendingForkRequest  `json:"pendingForkRequest,omitempty"`
 	CommandChain        *CommandChain        `json:"commandChain,omitempty"`
 	StagedResolution    *StagedResolution    `json:"stagedResolution,omitempty"`
 }
@@ -264,6 +267,12 @@ type ChoiceOption struct {
 	TargetMiniKey string `json:"targetMiniKey,omitempty"`
 	DieIndex      *int   `json:"dieIndex,omitempty"`
 	Value         *int   `json:"value,omitempty"`
+}
+
+type PendingForkRequest struct {
+	RequesterPlayerID int `json:"requesterPlayerId"`
+	ResponderPlayerID int `json:"responderPlayerId"`
+	Step              int `json:"step"`
 }
 
 type CommandChain struct {
@@ -603,5 +612,6 @@ type RewindRequest struct {
 
 type ForkRequest struct {
 	ExpectedStateVersion int64 `json:"expectedStateVersion"`
+	PlayerID             int   `json:"playerId"`
 	Step                 int   `json:"step"`
 }

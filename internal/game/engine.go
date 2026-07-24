@@ -2041,7 +2041,7 @@ func AgentDecisionForGame(g *Game) AgentDecision {
 	if g == nil {
 		return AgentDecision{Kind: "unavailable", Prompt: "Game is unavailable."}
 	}
-	if g.Phase == "complete" {
+	if g.PendingChoice == nil && g.Phase == "complete" {
 		return AgentDecision{Kind: "complete", Prompt: "Game is complete."}
 	}
 	details := LegalActionDetails(g)
@@ -4201,11 +4201,14 @@ func NormalizeGame(g *Game) {
 }
 
 func LegalActions(g *Game) []string {
-	if g == nil || g.Phase == "complete" {
+	if g == nil {
 		return nil
 	}
 	if g.PendingChoice != nil {
 		return []string{ActionResolveChoice}
+	}
+	if g.Phase == "complete" {
+		return nil
 	}
 	if g.PendingCombatChoice != nil {
 		return []string{ActionCombatPushback}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,11 +68,15 @@ func TestNormalizedStepsForkSharingAndInheritedAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	child.ID = "fork-child"
+	ancestorCreatedAt := child.CreatedAt
 	if err := st.ForkGame(root.ID, 1, &child, 2); err != nil {
 		t.Fatal(err)
 	}
 	if child.ParentGameID != root.ID || child.ForkStep != 1 || child.StateVersion != 3 {
 		t.Fatalf("fork metadata = parent %q step %d version %d", child.ParentGameID, child.ForkStep, child.StateVersion)
+	}
+	if !child.CreatedAt.After(ancestorCreatedAt) {
+		t.Fatalf("fork creation time = %s, want after ancestor %s", child.CreatedAt, ancestorCreatedAt)
 	}
 	for step := 0; step <= 1; step++ {
 		var rootStepID, childStepID int64
@@ -250,5 +255,81 @@ create table snapshots (
 	}
 	if linkCount != 3 {
 		t.Fatalf("idempotent migration links = %d, want 3", linkCount)
+	}
+}
+
+func TestSaveMutationDoesNotPersistDerivedSnapshots(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "snapshot-state.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	g, err := game.NewEngine(11).NewGame(game.Setup{
+		BattlemapID: "old_road",
+		Player1:     game.UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1},
+		Player2:     game.UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial, err := game.Snapshot(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateGame(g, initial, nil); err != nil {
+		t.Fatal(err)
+	}
+	g.ActionHistory = append(g.ActionHistory, game.ActionRecord{Index: 0})
+	g.StateVersion = 2
+	if err := st.SaveMutation(g, 0, initial, 1); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := st.GetGame(g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Snapshots) != 2 {
+		t.Fatalf("loaded snapshots = %d, want 2", len(loaded.Snapshots))
+	}
+	loaded.ActionHistory = append(loaded.ActionHistory, game.ActionRecord{Index: 1})
+	loaded.StateVersion = 3
+	if err := st.SaveMutation(loaded, 1, "", 2); err != nil {
+		t.Fatal(err)
+	}
+	var persisted string
+	if err := st.db.QueryRow(`select state_json from games where id = ?`, g.ID).Scan(&persisted); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(persisted, `"snapshots"`) {
+		t.Fatalf("persisted game includes derived snapshots: %s", persisted)
+	}
+}
+
+func TestListGamesMarksCompletedDraw(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "draw.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	g, err := game.NewEngine(12).NewGame(game.Setup{
+		BattlemapID: "old_road",
+		Player1:     game.UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1},
+		Player2:     game.UnitSetup{BaseWidthMM: 25, BaseDepthMM: 25, Count: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Phase = "complete"
+	g.WinnerPlayerID = 0
+	if err := st.SaveGame(g); err != nil {
+		t.Fatal(err)
+	}
+	summaries, err := st.ListGames()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(summaries) != 1 || summaries[0].Status != "complete" || summaries[0].WinnerPlayerID != 0 {
+		t.Fatalf("draw summary = %#v", summaries)
 	}
 }

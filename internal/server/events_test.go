@@ -142,12 +142,26 @@ func TestGameEventsMovesSourceSubscriptionToFork(t *testing.T) {
 	recorder, cancel, done := startEventStream(t, srv, source.ID, strconv.FormatInt(source.StateVersion, 10))
 	awaitEventFlush(t, recorder.flushed)
 
-	forkBody := fmt.Sprintf(`{"expectedStateVersion":%d,"step":0}`, source.StateVersion)
-	forkRecorder := rawRequest(srv.Routes(), http.MethodPost, "/api/games/"+source.ID+"/fork", forkBody)
+	forkBody := fmt.Sprintf(`{"expectedStateVersion":%d,"playerId":1,"step":0}`, source.StateVersion)
+	forkRequestRecorder := rawRequest(srv.Routes(), http.MethodPost, "/api/games/"+source.ID+"/fork", forkBody)
+	if forkRequestRecorder.Code != http.StatusAccepted {
+		cancel()
+		awaitEventHandler(t, done)
+		t.Fatalf("fork request status = %d: %s", forkRequestRecorder.Code, forkRequestRecorder.Body.String())
+	}
+	var requested game.APIResponse
+	if err := json.Unmarshal(forkRequestRecorder.Body.Bytes(), &requested); err != nil {
+		cancel()
+		awaitEventHandler(t, done)
+		t.Fatal(err)
+	}
+	awaitEventFlush(t, recorder.flushed)
+	decisionBody := fmt.Sprintf(`{"expectedStateVersion":%d,"playerId":2,"type":"resolve_choice","choice":"accept"}`, requested.StateVersion)
+	forkRecorder := rawRequest(srv.Routes(), http.MethodPost, "/api/games/"+source.ID+"/actions", decisionBody)
 	if forkRecorder.Code != http.StatusCreated {
 		cancel()
 		awaitEventHandler(t, done)
-		t.Fatalf("fork status = %d: %s", forkRecorder.Code, forkRecorder.Body.String())
+		t.Fatalf("fork acceptance status = %d: %s", forkRecorder.Code, forkRecorder.Body.String())
 	}
 	var forked game.APIResponse
 	if err := json.Unmarshal(forkRecorder.Body.Bytes(), &forked); err != nil {
@@ -171,18 +185,22 @@ func TestGameEventsMovesSourceSubscriptionToFork(t *testing.T) {
 	awaitEventHandler(t, done)
 
 	events := parseStateEvents(t, recorder.Body.String())
-	if len(events) != 2 {
-		t.Fatalf("got %d events, want fork and child mutation; body:\n%s", len(events), recorder.Body.String())
+	if len(events) != 3 {
+		t.Fatalf("got %d events, want request, fork, and child mutation; body:\n%s", len(events), recorder.Body.String())
 	}
 	for index, event := range events {
 		var response game.APIResponse
 		if err := json.Unmarshal([]byte(event.data), &response); err != nil {
 			t.Fatal(err)
 		}
-		if response.Game == nil || response.Game.ID != forked.Game.ID {
-			t.Fatalf("event %d game = %#v, want child %q", index, response.Game, forked.Game.ID)
+		wantGameID := forked.Game.ID
+		if index == 0 {
+			wantGameID = source.ID
 		}
-		if index == 0 && (response.Game.ParentGameID != source.ID || len(response.Messages) != 1 || !strings.Contains(response.Messages[0], source.ID)) {
+		if response.Game == nil || response.Game.ID != wantGameID {
+			t.Fatalf("event %d game = %#v, want %q", index, response.Game, wantGameID)
+		}
+		if index == 1 && (response.Game.ParentGameID != source.ID || len(response.Messages) != 1 || !strings.Contains(response.Messages[0], source.ID)) {
 			t.Fatalf("fork event lacks origin feedback: %#v", response)
 		}
 	}

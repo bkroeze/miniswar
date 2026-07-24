@@ -806,11 +806,17 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeError(w http.ResponseWriter, status int, err error) {
-	writeJSON(w, status, game.APIResponse{OK: false, Messages: []string{}, Errors: []string{cleanErr(err)}})
+	writeJSON(w, status, errorResponse{OK: false, Messages: []string{}, Errors: []string{cleanErr(err)}})
 }
 
 func writeErrorMessage(w http.ResponseWriter, status int, message string) {
-	writeJSON(w, status, game.APIResponse{OK: false, Messages: []string{}, Errors: []string{message}})
+	writeJSON(w, status, errorResponse{OK: false, Messages: []string{}, Errors: []string{message}})
+}
+
+type errorResponse struct {
+	OK       bool     `json:"ok"`
+	Messages []string `json:"messages"`
+	Errors   []string `json:"errors"`
 }
 
 func missingResource(kind, id string) string {

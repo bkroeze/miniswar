@@ -333,6 +333,7 @@ func TestBrowserJoinAndSeatControlUIWiring(t *testing.T) {
 
 	applyTimeline := appMethodSource(t, appJS, "applyTimelineFromResponse(response)")
 	for _, requirement := range []string{
+		`latestStateVersion < this.timelineStateVersion) return false`,
 		`Object.prototype.hasOwnProperty.call(response, "accessRequired")`,
 		`this.gameAccessRequired = Boolean(response.accessRequired)`,
 		`response.game.id !== this.game?.id`,
@@ -340,6 +341,10 @@ func TestBrowserJoinAndSeatControlUIWiring(t *testing.T) {
 		if !strings.Contains(applyTimeline, requirement) {
 			t.Errorf("response accessRequired handling must include %q; source:\n%s", requirement, applyTimeline)
 		}
+	}
+	setGameFromResponse := appMethodSource(t, appJS, "async setGameFromResponse(response, options = {})")
+	if !strings.Contains(setGameFromResponse, `if (!this.applyTimelineFromResponse(response)) return false`) {
+		t.Errorf("stale responses must be rejected before installing game state; source:\n%s", setGameFromResponse)
 	}
 
 	canControlPlayer := appMethodSource(t, appJS, "canControlPlayer(playerId)")
@@ -487,6 +492,7 @@ func TestLiveGameSSELifecycle(t *testing.T) {
 	refresh := appMethodSource(t, appJS, "async refreshGameFromEvents(gameId, generation)")
 	for _, requirement := range []string{
 		"await this.setGameFromResponse(response)",
+		"this.viewStep > this.currentStep",
 		"await this.waitForGameEventRetry",
 		"generation !== this.gameEventGeneration || this.game?.id !== gameId",
 		"this.startGameEvents()",
@@ -515,7 +521,7 @@ func TestBrowserHistoryPansAndForksExplicitly(t *testing.T) {
 		}
 	}
 	fork := appMethodSource(t, appJS, "async forkHere()")
-	for _, requirement := range []string{"/fork", "expectedStateVersion: this.timelineStateVersion", "this.preferredPlayerAccessToken(sourceGameId)", "this.copyPlayerAccessTokens(sourceGameId, response.game.id)"} {
+	for _, requirement := range []string{"/fork", "expectedStateVersion: this.timelineStateVersion", "playerId", "this.preferredPlayerAccessToken(sourceGameId)"} {
 		if !strings.Contains(fork, requirement) {
 			t.Errorf("forkHere is missing %q; source:\n%s", requirement, fork)
 		}

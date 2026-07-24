@@ -151,6 +151,20 @@ func TestNormalizedStepsForkSharingAndInheritedAccess(t *testing.T) {
 	if err := st.SaveRewind(rewound, -1, 2); err != nil {
 		t.Fatal(err)
 	}
+	rewoundRoot, err := st.GetGame(root.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rewoundRoot.SelectedGameID != child.ID {
+		t.Fatalf("rewind changed selected game to %q, want %q", rewoundRoot.SelectedGameID, child.ID)
+	}
+	access, err = st.GamePlayerAccessByTokenHash("creator-token-hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if access.GameID != child.ID {
+		t.Fatalf("rewind changed token-selected game to %q, want %q", access.GameID, child.ID)
+	}
 	rootSteps, err := st.Snapshots(root.ID)
 	if err != nil {
 		t.Fatal(err)

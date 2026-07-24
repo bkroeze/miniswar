@@ -247,6 +247,23 @@ function createMiniswarApp() {
             failures = 0;
             const wasViewingLatest = !this.historyStepLoading && this.viewStep === this.currentStep;
             if (wasViewingLatest) {
+              if (!this.preserveStepURL) {
+                response = await this.followSelectedGame(response);
+                if (generation !== this.gameEventGeneration || this.game?.id !== gameId) return;
+                if (!response.ok) {
+                  this.messages = [...(response.messages || []), ...(response.errors || [])];
+                  return;
+                }
+                if (response.game?.id !== gameId) {
+                  await this.setGameFromResponse(response, {
+                    resetSelection: true,
+                    allowGameChange: true,
+                    preserveStepURL: false,
+                  });
+                  this.messages = [...(response.messages || []), ...(response.errors || [])];
+                  return;
+                }
+              }
               await this.setGameFromResponse(response);
               if (generation !== this.gameEventGeneration || this.game?.id !== gameId) return;
               this.messages = [...(response.messages || []), ...(response.errors || [])];
@@ -279,7 +296,7 @@ function createMiniswarApp() {
     },
 
     async followForkFromEvents(sourceGameId, childGameId, generation, notification) {
-      if (this.gameEventForkPending || !childGameId || childGameId === sourceGameId) return;
+      if (this.preserveStepURL || this.gameEventForkPending || !childGameId || childGameId === sourceGameId) return;
       this.gameEventForkPending = true;
       let response = null;
       try {
@@ -810,17 +827,34 @@ function createMiniswarApp() {
 
     async followSelectedGame(response) {
       const visited = new Set();
-      while (
-        response?.ok &&
-        response.game?.id &&
-        response.game.selectedGameId &&
-        response.game.selectedGameId !== response.game.id &&
-        !visited.has(response.game.id)
-      ) {
+      while (response?.ok && response.game?.id && response.game.selectedGameId) {
+        if (response.game.selectedGameId === response.game.id || visited.has(response.game.id)) {
+          return {
+            ok: false,
+            errors: ["Unable to resume the selected game because its branch selection is invalid."],
+          };
+        }
         visited.add(response.game.id);
         const selectedGameId = response.game.selectedGameId;
-        const selected = await this.api(`/api/games/${encodeURIComponent(selectedGameId)}`);
-        if (!selected?.ok || selected.game?.id !== selectedGameId) break;
+        let selected = null;
+        try {
+          selected = await this.api(`/api/games/${encodeURIComponent(selectedGameId)}`);
+        } catch {
+          return {
+            ok: false,
+            errors: [`Unable to load selected game ${selectedGameId}. Check your connection and try again.`],
+          };
+        }
+        if (!selected?.ok || selected.game?.id !== selectedGameId) {
+          return {
+            ok: false,
+            errors: [
+              ...(selected?.errors || []),
+              ...(selected?.messages || []),
+              `Unable to load selected game ${selectedGameId}.`,
+            ],
+          };
+        }
         this.copyPlayerAccessTokens(response.game.id, selectedGameId);
         response = selected;
       }

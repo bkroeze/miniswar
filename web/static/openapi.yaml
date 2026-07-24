@@ -1490,7 +1490,7 @@ components:
         selectedGameId:
           type: string
           minLength: 1
-          description: Accepted child selected for active-route recovery; omitted while this branch remains selected.
+          description: Accepted child selected for active-route recovery; this session metadata persists across gameplay rewinds and is omitted while this branch remains selected.
         forkStep:
           type: integer
           minimum: 0

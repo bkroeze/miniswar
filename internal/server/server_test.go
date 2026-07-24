@@ -1206,6 +1206,12 @@ func TestForkGameRestoresViewedStepWithoutMutatingSource(t *testing.T) {
 	if stale.OK || stale.StateVersion != sourceAfter.StateVersion+1 || len(stale.Errors) != 1 || !strings.Contains(stale.Errors[0], "state version conflict") {
 		t.Fatalf("stale fork response = %#v", stale)
 	}
+	rewindBody := fmt.Sprintf(`{"expectedStateVersion":%d,"actionIndex":0}`, stale.StateVersion)
+	adminToken := handler.(interface{ AdminToken() string }).AdminToken()
+	rewound := decodeAgentResponse(t, bearerRequest(handler, http.MethodPost, "/api/games/"+source.ID+"/rewind", rewindBody, adminToken), http.StatusOK)
+	if rewound.Game.SelectedGameID != forked.Game.ID {
+		t.Fatalf("rewind changed selected game to %q, want %q", rewound.Game.SelectedGameID, forked.Game.ID)
+	}
 }
 
 func TestDocumentedErrorResponseOmitsGameCoordinates(t *testing.T) {

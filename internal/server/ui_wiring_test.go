@@ -585,10 +585,20 @@ func TestBrowserHistoryPansAndForksExplicitly(t *testing.T) {
 		}
 	}
 	followSelected := appMethodSource(t, appJS, "async followSelectedGame(response)")
-	for _, requirement := range []string{"response.game.selectedGameId", "visited.has(response.game.id)", "this.copyPlayerAccessTokens(response.game.id, selectedGameId)"} {
+	for _, requirement := range []string{"response.game.selectedGameId", "visited.has(response.game.id)", "this.copyPlayerAccessTokens(response.game.id, selectedGameId)", "Unable to load selected game", "catch {"} {
 		if !strings.Contains(followSelected, requirement) {
 			t.Errorf("durable selected-game recovery is missing %q; source:\n%s", requirement, followSelected)
 		}
+	}
+	refreshFromEvents := appMethodSource(t, appJS, "async refreshGameFromEvents(gameId, generation)")
+	for _, requirement := range []string{"!this.preserveStepURL", "response = await this.followSelectedGame(response)", "allowGameChange: true"} {
+		if !strings.Contains(refreshFromEvents, requirement) {
+			t.Errorf("event recovery is missing %q; source:\n%s", requirement, refreshFromEvents)
+		}
+	}
+	followFork := appMethodSource(t, appJS, "async followForkFromEvents(sourceGameId, childGameId, generation, notification)")
+	if !strings.Contains(followFork, "this.preserveStepURL") {
+		t.Errorf("explicit history pins must block fork handoff; source:\n%s", followFork)
 	}
 	setGameFromResponse := appMethodSource(t, appJS, "async setGameFromResponse(response, options = {})")
 	for _, requirement := range []string{`hasOwnProperty.call(options, "preserveStepURL")`, "this.preserveStepURL = Boolean(options.preserveStepURL)"} {

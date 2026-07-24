@@ -517,6 +517,7 @@ func (s *Server) rewind(w http.ResponseWriter, r *http.Request) {
 	}
 	g.ID = current.ID
 	g.ParentGameID = current.ParentGameID
+	g.SelectedGameID = current.SelectedGameID
 	g.ForkStep = current.ForkStep
 	g.StateVersion = current.StateVersion + 1
 	if err := s.store.SaveRewind(g, req.ActionIndex, req.ExpectedStateVersion); err != nil {

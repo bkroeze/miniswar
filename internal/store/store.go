@@ -635,15 +635,31 @@ func (s *Store) SaveRewind(g *game.Game, actionIndex int, expectedStateVersion i
 	if step < 0 {
 		return fmt.Errorf("invalid rewind step %d", actionIndex)
 	}
-	state, err := game.Snapshot(g)
-	if err != nil {
-		return err
-	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	var currentState string
+	err = tx.QueryRow(`
+select state_json
+from games
+where id = ? and state_version = ?`, g.ID, expectedStateVersion).Scan(&currentState)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrStateConflict
+	}
+	if err != nil {
+		return err
+	}
+	var current game.Game
+	if err := json.Unmarshal([]byte(currentState), &current); err != nil {
+		return err
+	}
+	g.SelectedGameID = current.SelectedGameID
+	state, err := game.Snapshot(g)
+	if err != nil {
+		return err
+	}
 	result, err := tx.Exec(`
 update games
 set state_json = ?, state_version = ?, parent_game_id = ?, fork_step = ?, updated_at = ?
@@ -686,8 +702,9 @@ func (s *Store) ForkGame(sourceID string, step int, fork *game.Game, expectedSta
 	}
 	defer tx.Rollback()
 
+	var sourceState string
 	var sourceStateVersion int64
-	if err := tx.QueryRow(`select state_version from games where id = ?`, sourceID).Scan(&sourceStateVersion); err != nil {
+	if err := tx.QueryRow(`select state_json, state_version from games where id = ?`, sourceID).Scan(&sourceState, &sourceStateVersion); err != nil {
 		return err
 	}
 	if sourceStateVersion != expectedStateVersion {
@@ -717,6 +734,22 @@ insert into games(id, state_json, state_version, parent_game_id, fork_step, crea
 values (?, ?, ?, ?, ?, ?, ?)`,
 		fork.ID, state, fork.StateVersion, sourceID, step,
 		fork.CreatedAt.Format(time.RFC3339Nano), timestamp); err != nil {
+		return err
+	}
+	var selectedSource game.Game
+	if err := json.Unmarshal([]byte(sourceState), &selectedSource); err != nil {
+		return err
+	}
+	selectedSource.SelectedGameID = fork.ID
+	selectedSourceState, err := game.Snapshot(&selectedSource)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+update games
+set state_json = ?, updated_at = ?
+where id = ? and state_version = ?`,
+		selectedSourceState, timestamp, sourceID, sourceStateVersion); err != nil {
 		return err
 	}
 	result, err := tx.Exec(`

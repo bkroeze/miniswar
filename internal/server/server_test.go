@@ -1173,6 +1173,12 @@ func TestForkGameRestoresViewedStepWithoutMutatingSource(t *testing.T) {
 	if sourceAfterFork.StateVersion != source.StateVersion+2 || len(sourceAfterFork.Game.ActionHistory) != 4 || sourceAfterFork.Game.ParentGameID != "" || sourceAfterFork.Game.PendingChoice != nil {
 		t.Fatalf("fork mutated source = version %d history %d parent %q", sourceAfterFork.StateVersion, len(sourceAfterFork.Game.ActionHistory), sourceAfterFork.Game.ParentGameID)
 	}
+	if sourceAfterFork.Game.SelectedGameID != forked.Game.ID {
+		t.Fatalf("source selected game = %q, want %q", sourceAfterFork.Game.SelectedGameID, forked.Game.ID)
+	}
+	if forked.Game.SelectedGameID != "" {
+		t.Fatalf("fork inherited selected game %q", forked.Game.SelectedGameID)
+	}
 	childCurrent := getAgentState(t, handler, forked.Game.ID)
 	if childCurrent.Game.ParentGameID != source.ID || childCurrent.Game.ForkStep != 1 || childCurrent.CurrentStep != 1 || childCurrent.ViewStep != 1 || len(childCurrent.Timeline) != 1 {
 		t.Fatalf("child current response = %#v", childCurrent)

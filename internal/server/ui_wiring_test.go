@@ -579,9 +579,21 @@ func TestBrowserHistoryPansAndForksExplicitly(t *testing.T) {
 		}
 	}
 	loadGame := appMethodSource(t, appJS, "async loadGameFromLocation()")
-	for _, requirement := range []string{"reference.step === null", "this.selectedSessionForGame(reference.id)", "preserveStepURL: reference.step !== null"} {
+	for _, requirement := range []string{"reference.step === null", "this.selectedSessionForGame(reference.id)", "this.followSelectedGame(response)", "preserveStepURL: reference.step !== null"} {
 		if !strings.Contains(loadGame, requirement) {
 			t.Errorf("game-route recovery is missing %q; source:\n%s", requirement, loadGame)
+		}
+	}
+	followSelected := appMethodSource(t, appJS, "async followSelectedGame(response)")
+	for _, requirement := range []string{"response.game.selectedGameId", "visited.has(response.game.id)", "this.copyPlayerAccessTokens(response.game.id, selectedGameId)"} {
+		if !strings.Contains(followSelected, requirement) {
+			t.Errorf("durable selected-game recovery is missing %q; source:\n%s", requirement, followSelected)
+		}
+	}
+	setGameFromResponse := appMethodSource(t, appJS, "async setGameFromResponse(response, options = {})")
+	for _, requirement := range []string{`hasOwnProperty.call(options, "preserveStepURL")`, "this.preserveStepURL = Boolean(options.preserveStepURL)"} {
+		if !strings.Contains(setGameFromResponse, requirement) {
+			t.Errorf("step URL mode must persist via %q; source:\n%s", requirement, setGameFromResponse)
 		}
 	}
 	gameURL := appMethodSource(t, appJS, "gameURL(game = this.game, step = game === this.game ? this.viewStep : this.gameStep(game), preserveStep = false)")

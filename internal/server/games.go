@@ -457,6 +457,7 @@ func (s *Server) resolveForkChoice(w http.ResponseWriter, source *game.Game, req
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
+	source.SelectedGameID = fork.ID
 	if err := s.store.AcceptFork(source, rec.Index, fork, pending.Step, req.ExpectedStateVersion); err != nil {
 		s.writeMutationError(w, source.ID, err)
 		return

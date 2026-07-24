@@ -861,7 +861,7 @@ components:
           type: string
           minLength: 1
         type:
-          $ref: '#/components/schemas/ActionType'
+          $ref: '#/components/schemas/ActionRequestType'
         direction:
           type: string
           description: Movement direction advertised by the selected option.
@@ -939,6 +939,21 @@ components:
         - fire_breath
         - poisonous_breath
         - request_fork
+    ActionRequestType:
+      type: string
+      enum:
+        - activate
+        - place
+        - move
+        - pivot
+        - about_face
+        - shoot
+        - skip
+        - combat_pushback
+        - resolve_choice
+        - discorporate
+        - fire_breath
+        - poisonous_breath
     PlayerControl:
       type: string
       enum: [human, remote]
@@ -1290,9 +1305,11 @@ components:
       description: |
         The normalized next decision. For an actionable decision, `method` is `POST`,
         `endpoint` is one of the placement, activate, or actions endpoints, and every
-        option request already contains `expectedStateVersion`, `playerId`, `unitId`, and
-        `type`. Fill each declared parameter by its JSON field name and submit the request
-        unchanged to the endpoint. Terminal decisions omit method, endpoint, and options.
+        option request already contains `expectedStateVersion`, `playerId`, and `type`.
+        Unit-scoped choices also contain `unitId`; unit-less choices such as fork
+        confirmation omit it. Fill each declared parameter by its JSON field name and
+        submit the request unchanged to the endpoint. Terminal decisions omit method,
+        endpoint, and options.
       properties:
         kind:
           type: string
@@ -1470,6 +1487,10 @@ components:
           type: string
           minLength: 1
           description: Immediate source game ID; omitted for a root game.
+        selectedGameId:
+          type: string
+          minLength: 1
+          description: Accepted child selected for active-route recovery; omitted while this branch remains selected.
         forkStep:
           type: integer
           minimum: 0

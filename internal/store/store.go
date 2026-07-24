@@ -704,6 +704,7 @@ where game_id = ? and step_index = ?`, sourceID, step).Scan(&linkedStepID); err 
 	now := time.Now().UTC()
 	fork.CreatedAt = now
 	fork.ParentGameID = sourceID
+	fork.SelectedGameID = ""
 	fork.ForkStep = step
 	fork.StateVersion = sourceStateVersion + 1
 	state, err := game.Snapshot(fork)
@@ -800,6 +801,7 @@ where game_id = ? and step_index = ?`, source.ID, step).Scan(&linkedStepID); err
 
 	fork.CreatedAt = now
 	fork.ParentGameID = source.ID
+	fork.SelectedGameID = ""
 	fork.ForkStep = step
 	fork.StateVersion = source.StateVersion
 	forkState, err := game.Snapshot(fork)

@@ -117,6 +117,7 @@ type UnitStats struct {
 type Game struct {
 	ID                  string               `json:"id"`
 	ParentGameID        string               `json:"parentGameId,omitempty"`
+	SelectedGameID      string               `json:"selectedGameId,omitempty"`
 	ForkStep            int                  `json:"forkStep"`
 	StateVersion        int64                `json:"stateVersion"`
 	Round               int                  `json:"round"`

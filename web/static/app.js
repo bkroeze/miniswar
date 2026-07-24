@@ -777,6 +777,22 @@ function createMiniswarApp() {
       };
     },
 
+    async selectedSessionForGame(gameId) {
+      for (const access of this.cachedPlayerAccessEntries(gameId)) {
+        let response = null;
+        try {
+          response = await this.api("/api/games/session", {
+            headers: { Authorization: `Bearer ${access.accessToken}` },
+          });
+        } catch {}
+        if (!response?.ok || !response.game?.id) continue;
+        this.copyPlayerAccessTokens(gameId, response.game.id);
+        this.persistPlayerAccessToken(response.game.id, response.playerId, access.accessToken);
+        return response;
+      }
+      return null;
+    },
+
     async loadGameFromLocation() {
       const reference = this.gameRouteReference();
       if (!reference) return false;
@@ -785,11 +801,22 @@ function createMiniswarApp() {
         reference.step === null
           ? `/api/games/${encodeURIComponent(reference.id)}`
           : `/api/games/${encodeURIComponent(reference.id)}/steps/${reference.step}`;
-      const response = await this.api(path);
+      const selectedSession = reference.step === null
+        ? await this.selectedSessionForGame(reference.id)
+        : null;
+      const response = selectedSession || await this.api(path);
       if (response.ok) {
         this.placementPreview = null;
-        await this.setGameFromResponse(response, { resetSelection: true, allowGameChange: true });
-        this.messages = [`Loaded game ${reference.id} at step ${this.viewStep}.`];
+        const installed = await this.setGameFromResponse(response, {
+          resetSelection: true,
+          allowGameChange: true,
+          preserveStepURL: reference.step !== null,
+        });
+        if (!installed) return true;
+        const resumedChild = reference.step === null && response.game?.id !== reference.id;
+        this.messages = [resumedChild
+          ? `Resumed selected game ${response.game.id}.`
+          : `Loaded game ${reference.id} at step ${this.viewStep}.`];
         if (this.isReadOnlyGame()) this.messages.push(this.readOnlyGameMessage());
         return true;
       }
@@ -801,8 +828,11 @@ function createMiniswarApp() {
       return game?.actionHistory?.length || 0;
     },
 
-    gameURL(game = this.game, step = game === this.game ? this.viewStep : this.gameStep(game)) {
+    gameURL(game = this.game, step = game === this.game ? this.viewStep : this.gameStep(game), preserveStep = false) {
       if (!game?.id) return "/";
+      if (!preserveStep && game === this.game && step === this.currentStep && !this.isReadOnlyGame()) {
+        return `/games/${encodeURIComponent(game.id)}`;
+      }
       return `/games/${encodeURIComponent(game.id)}/steps/${step}`;
     },
 
@@ -815,9 +845,9 @@ function createMiniswarApp() {
       return `/games/${encodeURIComponent(this.game.parentGameId)}/steps/${Number(this.game.forkStep) || 0}`;
     },
 
-    syncGameURL(game = this.game) {
+    syncGameURL(game = this.game, options = {}) {
       if (!game?.id) return;
-      const nextPath = this.gameURL(game, this.viewStep);
+      const nextPath = this.gameURL(game, this.viewStep, Boolean(options.preserveStep));
       if (window.location.pathname === nextPath && !window.location.search && !window.location.hash) return;
       window.history.replaceState({ gameId: game.id, step: this.viewStep }, "", nextPath);
     },
@@ -857,16 +887,20 @@ function createMiniswarApp() {
       const gameId = this.game.id;
       try {
         const response = await this.api(`/api/games/${encodeURIComponent(gameId)}/steps/${requestedStep}`);
+        if (this.game?.id !== gameId) return;
         if (!response.ok) {
           this.messages = [...(response.messages || []), ...(response.errors || [])];
           return;
         }
+        const installed = await this.setGameFromResponse(response, { resetSelection: true });
+        if (!installed) return;
         this.placementPreview = null;
-        await this.setGameFromResponse(response, { resetSelection: true });
         this.messages = [`Viewing step ${this.viewStep} of ${this.currentStep}.`];
         if (this.isReadOnlyGame()) this.messages.push(this.readOnlyGameMessage());
       } catch {
-        this.messages = ["Unable to load that history step. Check your connection and try again."];
+        if (this.game?.id === gameId) {
+          this.messages = ["Unable to load that history step. Check your connection and try again."];
+        }
       } finally {
         this.historyStepLoading = false;
       }
@@ -913,14 +947,18 @@ function createMiniswarApp() {
             step,
           }),
         });
+        if (this.game?.id !== sourceGameId) return;
         if (!response.ok || !response.game?.id) {
           this.messages = [...(response.messages || []), ...(response.errors || [])];
           return;
         }
-        await this.setGameFromResponse(response, { resetSelection: true });
+        const installed = await this.setGameFromResponse(response, { resetSelection: true });
+        if (!installed) return;
         this.messages = [...(response.messages || []), ...(response.errors || [])];
       } catch {
-        this.messages = ["Unable to fork this game. Check your connection and try again."];
+        if (this.game?.id === sourceGameId) {
+          this.messages = ["Unable to fork this game. Check your connection and try again."];
+        }
       } finally {
         this.forkLoading = false;
       }
@@ -1126,11 +1164,23 @@ function createMiniswarApp() {
         method: "POST",
         body: JSON.stringify(payload),
       });
+      const responseGameId = response.game?.id;
+      const currentGameId = this.game?.id;
+      if (currentGameId !== sourceGameId && currentGameId !== responseGameId) return;
       if (response.ok) {
-        const responseGameId = response.game?.id;
-        const changesGame = Boolean(responseGameId && responseGameId !== sourceGameId);
-        if (changesGame) this.copyPlayerAccessTokens(sourceGameId, responseGameId);
-        await this.setGameFromResponse(response, { resetPivotAxis: true, allowGameChange: changesGame });
+        const handoffFromSource = Boolean(
+          currentGameId === sourceGameId &&
+          responseGameId &&
+          responseGameId !== sourceGameId
+        );
+        if (responseGameId && responseGameId !== sourceGameId) {
+          this.copyPlayerAccessTokens(sourceGameId, responseGameId);
+        }
+        const installed = await this.setGameFromResponse(response, {
+          resetPivotAxis: true,
+          allowGameChange: handoffFromSource,
+        });
+        if (!installed) return;
       }
       this.messages = [...(response.messages || []), ...(response.errors || [])];
     },
@@ -1885,7 +1935,9 @@ function createMiniswarApp() {
         this.placementPreview = null;
         this.clearActiveCommand();
       }
-      if (options.syncURL !== false) this.syncGameURL(game);
+      if (options.syncURL !== false) {
+        this.syncGameURL(game, { preserveStep: Boolean(options.preserveStepURL) });
+      }
       this.ensureCameraForCurrentMap();
       const activationUnit = this.currentActivationUnit();
       if (activationUnit && activationUnit.id !== previousActivationUnitId) {

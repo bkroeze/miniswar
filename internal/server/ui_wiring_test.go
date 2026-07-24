@@ -526,13 +526,13 @@ func TestBrowserHistoryPansAndForksExplicitly(t *testing.T) {
 	root := repoRoot(t)
 	appJS := mustReadFile(t, filepath.Join(root, "web/static/app.js"))
 	viewStep := appMethodSource(t, appJS, "async viewGameStep(step)")
-	for _, requirement := range []string{"requestedStep", `/steps/${requestedStep}`, "await this.setGameFromResponse(response"} {
+	for _, requirement := range []string{"requestedStep", `/steps/${requestedStep}`, "this.game?.id !== gameId", "const installed = await this.setGameFromResponse(response", "if (!installed) return"} {
 		if !strings.Contains(viewStep, requirement) {
 			t.Errorf("viewGameStep is missing %q; source:\n%s", requirement, viewStep)
 		}
 	}
 	fork := appMethodSource(t, appJS, "async forkHere()")
-	for _, requirement := range []string{"/fork", "expectedStateVersion: this.timelineStateVersion", "playerId", "this.playerAccessToken(sourceGameId, playerId)"} {
+	for _, requirement := range []string{"/fork", "expectedStateVersion: this.timelineStateVersion", "playerId", "this.playerAccessToken(sourceGameId, playerId)", "this.game?.id !== sourceGameId", "if (!installed) return"} {
 		if !strings.Contains(fork, requirement) {
 			t.Errorf("forkHere is missing %q; source:\n%s", requirement, fork)
 		}
@@ -548,7 +548,13 @@ func TestBrowserHistoryPansAndForksExplicitly(t *testing.T) {
 		}
 	}
 	resolveChoice := appMethodSource(t, appJS, "async resolveChoice(option)")
-	for _, requirement := range []string{"const sourceGameId = this.game.id", "this.copyPlayerAccessTokens(sourceGameId, responseGameId)", "allowGameChange: changesGame"} {
+	for _, requirement := range []string{
+		"const sourceGameId = this.game.id",
+		"currentGameId !== sourceGameId && currentGameId !== responseGameId",
+		"currentGameId === sourceGameId",
+		"this.copyPlayerAccessTokens(sourceGameId, responseGameId)",
+		"allowGameChange: handoffFromSource",
+	} {
 		if !strings.Contains(resolveChoice, requirement) {
 			t.Errorf("fork choice handoff is missing %q; source:\n%s", requirement, resolveChoice)
 		}
@@ -564,6 +570,23 @@ func TestBrowserHistoryPansAndForksExplicitly(t *testing.T) {
 	}
 	if strings.Contains(indexHTML, "`${pendingChoice().unitId}`") || !strings.Contains(indexHTML, "pendingChoice().unitId].filter(Boolean)") {
 		t.Error("unit-less pending choices must omit undefined unit metadata")
+	}
+
+	selectedSession := appMethodSource(t, appJS, "async selectedSessionForGame(gameId)")
+	for _, requirement := range []string{`"/api/games/session"`, "this.cachedPlayerAccessEntries(gameId)", "this.copyPlayerAccessTokens(gameId, response.game.id)"} {
+		if !strings.Contains(selectedSession, requirement) {
+			t.Errorf("selected-session recovery is missing %q; source:\n%s", requirement, selectedSession)
+		}
+	}
+	loadGame := appMethodSource(t, appJS, "async loadGameFromLocation()")
+	for _, requirement := range []string{"reference.step === null", "this.selectedSessionForGame(reference.id)", "preserveStepURL: reference.step !== null"} {
+		if !strings.Contains(loadGame, requirement) {
+			t.Errorf("game-route recovery is missing %q; source:\n%s", requirement, loadGame)
+		}
+	}
+	gameURL := appMethodSource(t, appJS, "gameURL(game = this.game, step = game === this.game ? this.viewStep : this.gameStep(game), preserveStep = false)")
+	if !strings.Contains(gameURL, "step === this.currentStep") || !strings.Contains(gameURL, "return `/games/${encodeURIComponent(game.id)}`") {
+		t.Errorf("active game URLs must be resumable without a step suffix; source:\n%s", gameURL)
 	}
 }
 

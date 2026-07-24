@@ -29,6 +29,10 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request) {
 	if !requireStateVersion(w, g, req.ExpectedStateVersion) {
 		return
 	}
+	if req.Type == game.ActionResolveChoice && g.PendingForkRequest != nil {
+		writeErrorMessage(w, http.StatusBadRequest, "fork decisions cannot be previewed; submit the advertised choice to the actions endpoint")
+		return
+	}
 	randomRollIndex := g.RandomRollIndex
 
 	var (

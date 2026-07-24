@@ -472,7 +472,9 @@ paths:
       description: |
         Simulates an `ActionRequest` against an isolated copy of the current state. The
         `type` may be `place`, `activate`, or any normal action type. Actions that would
-        consume randomness are rejected without disclosing their rolls or outcomes. The response sets
+        consume randomness are rejected without disclosing their rolls or outcomes.
+        Fork confirmation choices are not previewable and must be submitted directly to
+        the advertised actions endpoint. The response sets
         `preview: true` and includes the simulated game, action, messages, and normalized
         decision. Preview never persists state, shared steps, action history, or random-number
         progress. Both the top-level response and simulated game retain the current,
@@ -1538,12 +1540,12 @@ components:
         status:
           type: string
           enum: [active, complete]
-          description: Complete only when the game rules have declared a winner.
+          description: Complete when the game phase is complete, including completed draws.
         winnerPlayerId:
           type: integer
           minimum: 0
           maximum: 2
-          description: Winning player, or 0 while no winner has been declared.
+          description: Winning player, or 0 for an active game or completed draw.
         round: {type: integer, minimum: 0}
         phase: {type: string}
         activePlayer: {type: integer, minimum: 0}

@@ -1147,6 +1147,9 @@ func TestForkGameRestoresViewedStepWithoutMutatingSource(t *testing.T) {
 	if requested.Game.PendingForkRequest == nil || requested.Game.PendingChoice == nil || requested.Game.PendingChoice.PlayerID != 2 {
 		t.Fatalf("fork request state = %#v", requested.Game)
 	}
+	if decisionJSON := string(mustJSON(t, requested.Decision)); strings.Contains(decisionJSON, `"unitId":""`) {
+		t.Fatalf("unit-less fork decision emitted an invalid empty unitId: %s", decisionJSON)
+	}
 	decisionBody := fmt.Sprintf(`{"expectedStateVersion":%d,"playerId":2,"type":"resolve_choice","choice":"accept"}`, requested.StateVersion)
 	forkRecorder := rawRequest(handler, http.MethodPost, "/api/games/"+source.ID+"/actions", decisionBody)
 	forked := decodeAgentResponse(t, forkRecorder, http.StatusCreated)

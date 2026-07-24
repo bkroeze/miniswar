@@ -425,6 +425,17 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GameStateResponse'
+        '201':
+          description: Fork choice accepted and the child game returned.
+          headers:
+            Location:
+              description: API URL of the accepted child game.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameStateResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -832,11 +843,12 @@ components:
     ActionRequest:
       type: object
       additionalProperties: false
-      required: [expectedStateVersion, playerId, unitId, type]
+      required: [expectedStateVersion, playerId, type]
       description: |
         Unified request encoded in every `ActionOption.request`. Fill only the fields named
         by that option's `parameters`, then submit the resulting object to the decision's
-        endpoint. Preview additionally accepts `type: place` and `type: activate` here.
+        endpoint. `unitId` is omitted for unit-less choices such as fork confirmation.
+        Preview additionally accepts `type: place` and `type: activate` here.
       properties:
         expectedStateVersion:
           $ref: '#/components/schemas/ExpectedStateVersion'

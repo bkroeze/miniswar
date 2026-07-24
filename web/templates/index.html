@@ -167,7 +167,7 @@
         </section>
         <section class="combat-choice pending-choice" x-show="pendingChoice() && canControlPlayer(pendingChoice()?.playerId ?? pendingChoice()?.player)" x-cloak aria-live="assertive">
           <h2 x-text="pendingChoice()?.prompt || 'Choice required'"></h2>
-          <p x-text="pendingChoice() ? `${actionLabel(pendingChoice().kind)} · player ${pendingChoice().playerId} · ${pendingChoice().unitId}` : ''"></p>
+          <p x-text="pendingChoice() ? [actionLabel(pendingChoice().kind), `player ${pendingChoice().playerId}`, pendingChoice().unitId].filter(Boolean).join(' · ') : ''"></p>
           <div class="choice-grid">
             <template x-for="option in pendingChoice()?.options || []" :key="option.id">
               <button type="button" @click="resolveChoice(option)" :disabled="isReadOnlyGame()" :aria-label="`${option.label}${pendingChoiceOptionMeta(option) ? `: ${pendingChoiceOptionMeta(option)}` : ''}`">

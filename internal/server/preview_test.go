@@ -189,6 +189,9 @@ func TestOpenAPIRoute(t *testing.T) {
 		"parentGameId:",
 		"pendingForkRequest:",
 		"required: [expectedStateVersion, playerId, step]",
+		"required: [expectedStateVersion, playerId, type]",
+		"Fork choice accepted and the child game returned.",
+		"API URL of the accepted child game.",
 	} {
 		if !strings.Contains(body, contractRequirement) {
 			t.Fatalf("OpenAPI contract is missing %q", contractRequirement)

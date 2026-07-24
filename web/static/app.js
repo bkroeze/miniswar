@@ -31,6 +31,7 @@ function createMiniswarApp() {
     historyStepLoading: false,
     forkLoading: false,
     assignedPlayerId: null,
+    assignedPlayerGameId: "",
     gameEventGameId: "",
     gameEventGeneration: 0,
     gameEventRefreshPending: false,
@@ -186,7 +187,7 @@ function createMiniswarApp() {
         const tokenPersisted = this.persistPlayerAccessToken(response.game.id, response.playerId, token);
         if (isJoinKey && tokenPersisted) this.clearPendingJoin(credential);
         this.enterGameDisplay();
-        await this.setGameFromResponse(response, { resetSelection: true, readOnly: false });
+        await this.setGameFromResponse(response, { resetSelection: true, readOnly: false, allowGameChange: true });
         this.messages = [...(response.messages || []), ...(response.errors || [])];
         this.joinGameOpen = false;
         this.joinCredential = "";
@@ -287,7 +288,7 @@ function createMiniswarApp() {
         }
         if (!response || generation !== this.gameEventGeneration || this.game?.id !== sourceGameId) return;
         this.copyPlayerAccessTokens(sourceGameId, childGameId);
-        await this.setGameFromResponse(response, { resetSelection: true });
+        await this.setGameFromResponse(response, { resetSelection: true, allowGameChange: true });
         this.messages = [
           ...(notification?.messages || []),
           ...(response.messages || []),
@@ -481,7 +482,7 @@ function createMiniswarApp() {
     preferredPlayerAccessToken(gameId) {
       const entries = this.cachedPlayerAccessEntries(gameId);
       const preferredPlayerIds = [
-        this.assignedPlayerId,
+        this.assignedPlayerGameId === gameId ? this.assignedPlayerId : null,
         this.currentTurnPlayerId(),
         this.game?.activePlayer,
       ];
@@ -583,7 +584,7 @@ function createMiniswarApp() {
         this.persistHumanAccessTokens(response.game?.id, response.playerAccess || []);
         this.showRemoteJoinKeys(response.playerAccess || []);
         this.newGameConfigOpen = false;
-        await this.setGameFromResponse(response, { resetSelection: true, readOnly: false });
+        await this.setGameFromResponse(response, { resetSelection: true, readOnly: false, allowGameChange: true });
       }
       this.messages = [...(response.messages || []), ...(response.errors || [])];
     },
@@ -787,7 +788,7 @@ function createMiniswarApp() {
       const response = await this.api(path);
       if (response.ok) {
         this.placementPreview = null;
-        await this.setGameFromResponse(response, { resetSelection: true });
+        await this.setGameFromResponse(response, { resetSelection: true, allowGameChange: true });
         this.messages = [`Loaded game ${reference.id} at step ${this.viewStep}.`];
         if (this.isReadOnlyGame()) this.messages.push(this.readOnlyGameMessage());
         return true;
@@ -872,14 +873,24 @@ function createMiniswarApp() {
     },
 
     canForkViewedStep() {
-      return Boolean(this.game?.id && this.viewStep >= 0 && this.viewStep < this.currentStep);
+      return Boolean(
+        this.game?.id &&
+        this.viewStep >= 0 &&
+        this.viewStep < this.currentStep &&
+        this.forkRequesterPlayerId(this.game.id) !== null
+      );
     },
 
     forkRequesterPlayerId(gameId) {
-      if (this.assignedPlayerId === 1 || this.assignedPlayerId === 2) return this.assignedPlayerId;
       const cached = this.cachedPlayerAccessEntries(gameId);
-      if (cached.length === 1) return cached[0].playerId;
+      const assigned = this.assignedPlayerGameId === gameId ? Number(this.assignedPlayerId) : null;
+      if ((assigned === 1 || assigned === 2) && (!this.gameAccessRequired || cached.some((entry) => entry.playerId === assigned))) {
+        return assigned;
+      }
       const current = Number(this.currentTurnPlayerId() || this.game?.activePlayer);
+      if (cached.some((entry) => entry.playerId === current)) return current;
+      if (cached.length === 1) return cached[0].playerId;
+      if (this.gameAccessRequired) return null;
       return current === 1 || current === 2 ? current : 1;
     },
 
@@ -888,7 +899,8 @@ function createMiniswarApp() {
       const sourceGameId = this.game.id;
       const step = this.viewStep;
       const playerId = this.forkRequesterPlayerId(sourceGameId);
-      const token = this.preferredPlayerAccessToken(sourceGameId);
+      if (playerId === null) return;
+      const token = this.playerAccessToken(sourceGameId, playerId);
       const headers = token ? { Authorization: `Bearer ${token}` } : {};
       this.forkLoading = true;
       try {
@@ -1109,12 +1121,16 @@ function createMiniswarApp() {
       for (const key of ["targetUnitId", "targetMiniKey", "dieIndex", "value", "shieldingLevel"]) {
         if (Object.hasOwn(option, key)) payload[key] = option[key];
       }
-      const response = await this.api(`/api/games/${this.game.id}/actions`, {
+      const sourceGameId = this.game.id;
+      const response = await this.api(`/api/games/${sourceGameId}/actions`, {
         method: "POST",
         body: JSON.stringify(payload),
       });
       if (response.ok) {
-        await this.setGameFromResponse(response, { resetPivotAxis: true });
+        const responseGameId = response.game?.id;
+        const changesGame = Boolean(responseGameId && responseGameId !== sourceGameId);
+        if (changesGame) this.copyPlayerAccessTokens(sourceGameId, responseGameId);
+        await this.setGameFromResponse(response, { resetPivotAxis: true, allowGameChange: changesGame });
       }
       this.messages = [...(response.messages || []), ...(response.errors || [])];
     },
@@ -1820,6 +1836,10 @@ function createMiniswarApp() {
       }
       if (response.playerId !== undefined && response.playerId !== null) {
         this.assignedPlayerId = Number(response.playerId);
+        this.assignedPlayerGameId = response.game?.id || this.game?.id || "";
+      } else if (response.game?.id && response.game.id !== this.game?.id) {
+        this.assignedPlayerId = null;
+        this.assignedPlayerGameId = "";
       }
       const nextTimeline = Array.isArray(response.timeline)
         ? response.timeline
@@ -1836,6 +1856,9 @@ function createMiniswarApp() {
     },
 
     async setGameFromResponse(response, options = {}) {
+      const currentGameId = this.game?.id;
+      const responseGameId = response.game?.id;
+      if (currentGameId && responseGameId && responseGameId !== currentGameId && !options.allowGameChange) return false;
       if (!this.applyTimelineFromResponse(response)) return false;
       const responseViewStep = Number(response.viewStep);
       this.viewStep = Number.isInteger(responseViewStep) && responseViewStep >= 0

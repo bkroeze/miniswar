@@ -588,7 +588,7 @@ type PlacementRequest struct {
 type ActionRequest struct {
 	ExpectedStateVersion int64   `json:"expectedStateVersion"`
 	PlayerID             int     `json:"playerId"`
-	UnitID               string  `json:"unitId"`
+	UnitID               string  `json:"unitId,omitempty"`
 	Type                 string  `json:"type"`
 	Direction            string  `json:"direction,omitempty"`
 	DistanceMM           float64 `json:"distanceMm,omitempty"`

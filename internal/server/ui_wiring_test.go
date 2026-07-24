@@ -337,14 +337,21 @@ func TestBrowserJoinAndSeatControlUIWiring(t *testing.T) {
 		`Object.prototype.hasOwnProperty.call(response, "accessRequired")`,
 		`this.gameAccessRequired = Boolean(response.accessRequired)`,
 		`response.game.id !== this.game?.id`,
+		`this.assignedPlayerGameId = response.game?.id`,
+		`this.assignedPlayerGameId = ""`,
 	} {
 		if !strings.Contains(applyTimeline, requirement) {
 			t.Errorf("response accessRequired handling must include %q; source:\n%s", requirement, applyTimeline)
 		}
 	}
 	setGameFromResponse := appMethodSource(t, appJS, "async setGameFromResponse(response, options = {})")
-	if !strings.Contains(setGameFromResponse, `if (!this.applyTimelineFromResponse(response)) return false`) {
-		t.Errorf("stale responses must be rejected before installing game state; source:\n%s", setGameFromResponse)
+	for _, requirement := range []string{
+		`responseGameId !== currentGameId && !options.allowGameChange`,
+		`if (!this.applyTimelineFromResponse(response)) return false`,
+	} {
+		if !strings.Contains(setGameFromResponse, requirement) {
+			t.Errorf("response installation must include %q; source:\n%s", requirement, setGameFromResponse)
+		}
 	}
 
 	canControlPlayer := appMethodSource(t, appJS, "canControlPlayer(playerId)")
@@ -501,6 +508,10 @@ func TestLiveGameSSELifecycle(t *testing.T) {
 			t.Errorf("refreshGameFromEvents is missing %q; source:\n%s", requirement, refresh)
 		}
 	}
+	followFork := appMethodSource(t, appJS, "async followForkFromEvents(sourceGameId, childGameId, generation, notification)")
+	if !strings.Contains(followFork, "allowGameChange: true") {
+		t.Errorf("accepted fork event handoff must explicitly allow the child game; source:\n%s", followFork)
+	}
 	closeEvents := appMethodSource(t, appJS, "closeGameEvents()")
 	if !strings.Contains(closeEvents, "gameEventSource?.close()") {
 		t.Errorf("closeGameEvents must close the active stream; source:\n%s", closeEvents)
@@ -521,9 +532,25 @@ func TestBrowserHistoryPansAndForksExplicitly(t *testing.T) {
 		}
 	}
 	fork := appMethodSource(t, appJS, "async forkHere()")
-	for _, requirement := range []string{"/fork", "expectedStateVersion: this.timelineStateVersion", "playerId", "this.preferredPlayerAccessToken(sourceGameId)"} {
+	for _, requirement := range []string{"/fork", "expectedStateVersion: this.timelineStateVersion", "playerId", "this.playerAccessToken(sourceGameId, playerId)"} {
 		if !strings.Contains(fork, requirement) {
 			t.Errorf("forkHere is missing %q; source:\n%s", requirement, fork)
+		}
+	}
+	canFork := appMethodSource(t, appJS, "canForkViewedStep()")
+	if !strings.Contains(canFork, "this.forkRequesterPlayerId(this.game.id) !== null") {
+		t.Errorf("protected observers must not be offered unauthorized forks; source:\n%s", canFork)
+	}
+	requester := appMethodSource(t, appJS, "forkRequesterPlayerId(gameId)")
+	for _, requirement := range []string{"this.assignedPlayerGameId === gameId", "cached.some", "if (this.gameAccessRequired) return null"} {
+		if !strings.Contains(requester, requirement) {
+			t.Errorf("fork requester selection is missing %q; source:\n%s", requirement, requester)
+		}
+	}
+	resolveChoice := appMethodSource(t, appJS, "async resolveChoice(option)")
+	for _, requirement := range []string{"const sourceGameId = this.game.id", "this.copyPlayerAccessTokens(sourceGameId, responseGameId)", "allowGameChange: changesGame"} {
+		if !strings.Contains(resolveChoice, requirement) {
+			t.Errorf("fork choice handoff is missing %q; source:\n%s", requirement, resolveChoice)
 		}
 	}
 	indexHTML := mustReadFile(t, filepath.Join(root, "web/templates/index.html"))
@@ -534,6 +561,9 @@ func TestBrowserHistoryPansAndForksExplicitly(t *testing.T) {
 	}
 	if strings.Contains(indexHTML, `@click="rewind(`) {
 		t.Error("history controls must not destructively rewind while panning")
+	}
+	if strings.Contains(indexHTML, "`${pendingChoice().unitId}`") || !strings.Contains(indexHTML, "pendingChoice().unitId].filter(Boolean)") {
+		t.Error("unit-less pending choices must omit undefined unit metadata")
 	}
 }
 

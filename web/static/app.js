@@ -33,6 +33,7 @@ function createMiniswarApp() {
     forkLoading: false,
     assignedPlayerId: null,
     assignedPlayerGameId: "",
+    navigationGeneration: 0,
     gameEventGameId: "",
     gameEventGeneration: 0,
     gameEventRefreshPending: false,
@@ -213,6 +214,14 @@ function createMiniswarApp() {
       this.displayMode = "game";
     },
 
+    gameNavigationContext() {
+      return this.navigationGeneration;
+    },
+
+    gameNavigationIsCurrent(context) {
+      return context === this.navigationGeneration;
+    },
+
     closeGameEvents() {
       this.gameEventGeneration += 1;
       gameEventSource?.close();
@@ -228,6 +237,20 @@ function createMiniswarApp() {
       return generation === this.gameEventGeneration;
     },
 
+    async gameRefreshResponse(gameId) {
+      if (!this.preserveStepURL) {
+        return this.api(`/api/games/${encodeURIComponent(gameId)}`);
+      }
+      let response = await this.api(`/api/games/${encodeURIComponent(gameId)}/steps/${this.viewStep}`);
+      if (response?.ok) return response;
+      const baseline = await this.api(`/api/games/${encodeURIComponent(gameId)}/steps/0`);
+      if (!baseline?.ok) return response;
+      const currentStep = Number(baseline.currentStep);
+      if (!Number.isInteger(currentStep) || currentStep <= 0) return baseline;
+      response = await this.api(`/api/games/${encodeURIComponent(gameId)}/steps/${currentStep}`);
+      return response;
+    },
+
     async refreshGameFromEvents(gameId, generation) {
       if (this.gameEventRefreshPending) return;
       this.gameEventRefreshPending = true;
@@ -240,11 +263,10 @@ function createMiniswarApp() {
         ) {
           let response = null;
           try {
-            response = await this.api(`/api/games/${encodeURIComponent(gameId)}`);
+            response = await this.gameRefreshResponse(gameId);
           } catch {}
           if (generation !== this.gameEventGeneration || this.game?.id !== gameId) return;
-          if (response?.ok && response.game?.id === gameId && Number(response.stateVersion || 0) > this.timelineStateVersion) {
-            failures = 0;
+          if (response?.ok && response.game?.id && Number(response.stateVersion || 0) > this.timelineStateVersion) {
             const wasViewingLatest = !this.historyStepLoading && this.viewStep === this.currentStep;
             if (wasViewingLatest) {
               if (!this.preserveStepURL) {
@@ -252,7 +274,9 @@ function createMiniswarApp() {
                 if (generation !== this.gameEventGeneration || this.game?.id !== gameId) return;
                 if (!response.ok) {
                   this.messages = [...(response.messages || []), ...(response.errors || [])];
-                  return;
+                  failures += 1;
+                  if (failures >= 4 || !(await this.waitForGameEventRetry(100 * 2 ** (failures - 1), generation))) break;
+                  continue;
                 }
                 if (response.game?.id !== gameId) {
                   await this.setGameFromResponse(response, {
@@ -264,6 +288,7 @@ function createMiniswarApp() {
                   return;
                 }
               }
+              failures = 0;
               await this.setGameFromResponse(response);
               if (generation !== this.gameEventGeneration || this.game?.id !== gameId) return;
               this.messages = [...(response.messages || []), ...(response.errors || [])];
@@ -297,6 +322,7 @@ function createMiniswarApp() {
 
     async followForkFromEvents(sourceGameId, childGameId, generation, notification) {
       if (this.preserveStepURL || this.gameEventForkPending || !childGameId || childGameId === sourceGameId) return;
+      const navigationGeneration = this.navigationGeneration;
       this.gameEventForkPending = true;
       let response = null;
       try {
@@ -309,7 +335,13 @@ function createMiniswarApp() {
           response = null;
           if (!(await this.waitForGameEventRetry(100 * 2 ** attempt, generation))) return;
         }
-        if (!response || generation !== this.gameEventGeneration || this.game?.id !== sourceGameId) return;
+        if (
+          !response ||
+          this.preserveStepURL ||
+          navigationGeneration !== this.navigationGeneration ||
+          generation !== this.gameEventGeneration ||
+          this.game?.id !== sourceGameId
+        ) return;
         this.copyPlayerAccessTokens(sourceGameId, childGameId);
         await this.setGameFromResponse(response, {
           resetSelection: true,
@@ -952,6 +984,7 @@ function createMiniswarApp() {
         requestedStep < 0 ||
         requestedStep > this.currentStep
       ) return;
+      this.navigationGeneration += 1;
       this.historyStepLoading = true;
       const gameId = this.game.id;
       try {
@@ -981,6 +1014,7 @@ function createMiniswarApp() {
     canForkViewedStep() {
       return Boolean(
         this.game?.id &&
+        !this.game.selectedGameId &&
         this.viewStep >= 0 &&
         this.viewStep < this.currentStep &&
         this.forkRequesterPlayerId(this.game.id) !== null
@@ -1008,6 +1042,7 @@ function createMiniswarApp() {
       if (playerId === null) return;
       const token = this.playerAccessToken(sourceGameId, playerId);
       const headers = token ? { Authorization: `Bearer ${token}` } : {};
+      const navigationContext = this.gameNavigationContext();
       this.forkLoading = true;
       try {
         const response = await this.api(`/api/games/${encodeURIComponent(sourceGameId)}/fork`, {
@@ -1019,7 +1054,7 @@ function createMiniswarApp() {
             step,
           }),
         });
-        if (this.game?.id !== sourceGameId) return;
+        if (!this.gameNavigationIsCurrent(navigationContext) || this.game?.id !== sourceGameId) return;
         if (!response.ok || !response.game?.id) {
           this.messages = [...(response.messages || []), ...(response.errors || [])];
           return;
@@ -1138,10 +1173,12 @@ function createMiniswarApp() {
       const unit = this.selectedActivatableUnit();
       if (!unit || !this.canActivate()) return;
       this.clearActiveCommand();
+      const navigationContext = this.gameNavigationContext();
       const response = await this.api(`/api/games/${this.game.id}/activate`, {
         method: "POST",
         body: JSON.stringify({ playerId: this.game.activePlayer, unitId: unit.id }),
       });
+      if (!this.gameNavigationIsCurrent(navigationContext)) return;
       if (response.ok) {
         await this.setGameFromResponse(response);
       }
@@ -1152,6 +1189,7 @@ function createMiniswarApp() {
       if (this.rejectReadOnlyAction()) return;
       const unit = this.currentPlacementUnit();
       if (!unit || !this.canControlPlayer(unit.playerId) || !this.placementPreview || this.hasPendingChoice()) return;
+      const navigationContext = this.gameNavigationContext();
       const response = await this.api(`/api/games/${this.game.id}/placements`, {
         method: "POST",
         body: JSON.stringify({
@@ -1162,6 +1200,7 @@ function createMiniswarApp() {
           facingDeg: this.placementPreview.facingDeg,
         }),
       });
+      if (!this.gameNavigationIsCurrent(navigationContext)) return;
       if (response.ok) {
         this.placementPreview = null;
         await this.setGameFromResponse(response, { resetSelection: true });
@@ -1181,10 +1220,12 @@ function createMiniswarApp() {
       if (type === "pivot") Object.assign(payload, { ...this.pivot, anchorKey: this.pivotAxisKey() });
       Object.assign(payload, options);
       this.clearActiveCommand();
+      const navigationContext = this.gameNavigationContext();
       const response = await this.api(`/api/games/${this.game.id}/actions`, {
         method: "POST",
         body: JSON.stringify(payload),
       });
+      if (!this.gameNavigationIsCurrent(navigationContext)) return;
       if (response.ok) {
         await this.setGameFromResponse(response, { resetPivotAxis: true });
       }
@@ -1205,10 +1246,12 @@ function createMiniswarApp() {
       if (Object.hasOwn(target, "useIndirect")) payload.useIndirect = Boolean(target.useIndirect);
       else if (Object.hasOwn(target, "indirect")) payload.useIndirect = Boolean(target.indirect);
       this.clearActiveCommand();
+      const navigationContext = this.gameNavigationContext();
       const response = await this.api(`/api/games/${this.game.id}/actions`, {
         method: "POST",
         body: JSON.stringify(payload),
       });
+      if (!this.gameNavigationIsCurrent(navigationContext)) return;
       if (response.ok) {
         await this.setGameFromResponse(response, { resetPivotAxis: true });
       }
@@ -1232,10 +1275,12 @@ function createMiniswarApp() {
         if (Object.hasOwn(option, key)) payload[key] = option[key];
       }
       const sourceGameId = this.game.id;
+      const navigationContext = this.gameNavigationContext();
       const response = await this.api(`/api/games/${sourceGameId}/actions`, {
         method: "POST",
         body: JSON.stringify(payload),
       });
+      if (!this.gameNavigationIsCurrent(navigationContext)) return;
       const responseGameId = response.game?.id;
       const currentGameId = this.game?.id;
       if (currentGameId !== sourceGameId && currentGameId !== responseGameId) return;
@@ -1300,10 +1345,12 @@ function createMiniswarApp() {
         combatChoice,
       };
       if (requestedDistanceMm > 0) payload.distanceMm = requestedDistanceMm;
+      const navigationContext = this.gameNavigationContext();
       const response = await this.api(`/api/games/${this.game.id}/actions`, {
         method: "POST",
         body: JSON.stringify(payload),
       });
+      if (!this.gameNavigationIsCurrent(navigationContext)) return;
       if (response.ok) {
         await this.setGameFromResponse(response, { resetPivotAxis: true });
       }
@@ -1983,6 +2030,9 @@ function createMiniswarApp() {
       const responseGameId = response.game?.id;
       if (currentGameId && responseGameId && responseGameId !== currentGameId && !options.allowGameChange) return false;
       if (!this.applyTimelineFromResponse(response)) return false;
+      if (currentGameId && responseGameId && responseGameId !== currentGameId) {
+        this.navigationGeneration += 1;
+      }
       if (Object.prototype.hasOwnProperty.call(options, "preserveStepURL")) {
         this.preserveStepURL = Boolean(options.preserveStepURL);
       }

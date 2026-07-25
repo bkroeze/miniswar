@@ -180,13 +180,22 @@ func TestGameEventsMovesSourceSubscriptionToFork(t *testing.T) {
 		awaitEventHandler(t, done)
 		t.Fatalf("child placement status = %d: %s", placement.Code, placement.Body.String())
 	}
-	awaitEventFlush(t, recorder.flushed)
+	if got := eventSubscriberCount(srv.events, source.ID); got != 1 {
+		cancel()
+		awaitEventHandler(t, done)
+		t.Fatalf("source subscriber count before disconnect = %d, want 1", got)
+	}
+	if got := eventSubscriberCount(srv.events, forked.Game.ID); got != 0 {
+		cancel()
+		awaitEventHandler(t, done)
+		t.Fatalf("child subscriber count before client handoff = %d, want 0", got)
+	}
 	cancel()
 	awaitEventHandler(t, done)
 
 	events := parseStateEvents(t, recorder.Body.String())
-	if len(events) != 3 {
-		t.Fatalf("got %d events, want request, fork, and child mutation; body:\n%s", len(events), recorder.Body.String())
+	if len(events) != 2 {
+		t.Fatalf("got %d events, want request and fork before client handoff; body:\n%s", len(events), recorder.Body.String())
 	}
 	for index, event := range events {
 		var response game.APIResponse
@@ -205,7 +214,7 @@ func TestGameEventsMovesSourceSubscriptionToFork(t *testing.T) {
 		}
 	}
 	if got := eventSubscriberCount(srv.events, source.ID); got != 0 {
-		t.Fatalf("source subscriber count after move = %d, want 0", got)
+		t.Fatalf("source subscriber count after disconnect = %d, want 0", got)
 	}
 	if got := eventSubscriberCount(srv.events, forked.Game.ID); got != 0 {
 		t.Fatalf("child subscriber count after disconnect = %d, want 0", got)

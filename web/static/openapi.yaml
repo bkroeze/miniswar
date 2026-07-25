@@ -263,6 +263,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GameStateResponse'
+        '307':
+          $ref: '#/components/responses/SelectedGameRedirect'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -278,8 +280,9 @@ paths:
       description: |
         Returns the displayed state after exactly `step` actions while `timeline`,
         `currentStep`, and `stateVersion` continue to describe the source game's latest
-        durable state. Earlier responses set `readOnly: true`; their options MUST NOT be
-        submitted as gameplay mutations, but clients may fork with the latest version.
+        durable state. Earlier responses and current accepted-source responses set
+        `readOnly: true`; their options MUST NOT be submitted as gameplay mutations, but
+        clients may fork with the latest version.
         Step navigation does not require closing the source game's SSE subscription.
       responses:
         '200':
@@ -323,6 +326,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GameStateResponse'
+        '307':
+          $ref: '#/components/responses/SelectedGameRedirect'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -357,6 +362,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GameStateResponse'
+        '307':
+          $ref: '#/components/responses/SelectedGameRedirect'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -391,6 +398,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GameStateResponse'
+        '307':
+          $ref: '#/components/responses/SelectedGameRedirect'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -436,6 +445,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GameStateResponse'
+        '307':
+          $ref: '#/components/responses/SelectedGameRedirect'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -458,6 +469,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ActionHistoryResponse'
+        '307':
+          $ref: '#/components/responses/SelectedGameRedirect'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -493,6 +506,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PreviewResponse'
+        '307':
+          $ref: '#/components/responses/SelectedGameRedirect'
         '400':
           $ref: '#/components/responses/BadRequest'
         '404':
@@ -641,6 +656,13 @@ components:
         format: int64
         minimum: 0
   responses:
+    SelectedGameRedirect:
+      description: This accepted source now redirects to its selected child while preserving the method and request body.
+      headers:
+        Location:
+          description: Equivalent API endpoint on the selected child game.
+          schema:
+            type: string
     BadRequest:
       description: Malformed JSON, missing required version, or illegal game operation.
       content:

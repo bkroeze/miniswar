@@ -501,6 +501,8 @@ func TestLiveGameSSELifecycle(t *testing.T) {
 		"await this.setGameFromResponse(response)",
 		"this.viewStep > this.currentStep",
 		"await this.waitForGameEventRetry",
+		"failures += 1",
+		"continue",
 		"generation !== this.gameEventGeneration || this.game?.id !== gameId",
 		"this.startGameEvents()",
 	} {
@@ -509,8 +511,10 @@ func TestLiveGameSSELifecycle(t *testing.T) {
 		}
 	}
 	followFork := appMethodSource(t, appJS, "async followForkFromEvents(sourceGameId, childGameId, generation, notification)")
-	if !strings.Contains(followFork, "allowGameChange: true") {
-		t.Errorf("accepted fork event handoff must explicitly allow the child game; source:\n%s", followFork)
+	for _, requirement := range []string{"allowGameChange: true", "this.preserveStepURL", "navigationGeneration !== this.navigationGeneration"} {
+		if !strings.Contains(followFork, requirement) {
+			t.Errorf("accepted fork event handoff is missing %q; source:\n%s", requirement, followFork)
+		}
 	}
 	closeEvents := appMethodSource(t, appJS, "closeGameEvents()")
 	if !strings.Contains(closeEvents, "gameEventSource?.close()") {
@@ -538,8 +542,10 @@ func TestBrowserHistoryPansAndForksExplicitly(t *testing.T) {
 		}
 	}
 	canFork := appMethodSource(t, appJS, "canForkViewedStep()")
-	if !strings.Contains(canFork, "this.forkRequesterPlayerId(this.game.id) !== null") {
-		t.Errorf("protected observers must not be offered unauthorized forks; source:\n%s", canFork)
+	for _, requirement := range []string{"!this.game.selectedGameId", "this.forkRequesterPlayerId(this.game.id) !== null"} {
+		if !strings.Contains(canFork, requirement) {
+			t.Errorf("fork availability is missing %q; source:\n%s", requirement, canFork)
+		}
 	}
 	requester := appMethodSource(t, appJS, "forkRequesterPlayerId(gameId)")
 	for _, requirement := range []string{"this.assignedPlayerGameId === gameId", "cached.some", "if (this.gameAccessRequired) return null"} {
@@ -604,6 +610,26 @@ func TestBrowserHistoryPansAndForksExplicitly(t *testing.T) {
 	for _, requirement := range []string{`hasOwnProperty.call(options, "preserveStepURL")`, "this.preserveStepURL = Boolean(options.preserveStepURL)"} {
 		if !strings.Contains(setGameFromResponse, requirement) {
 			t.Errorf("step URL mode must persist via %q; source:\n%s", requirement, setGameFromResponse)
+		}
+	}
+	viewGameStep := appMethodSource(t, appJS, "async viewGameStep(step)")
+	if !strings.Contains(viewGameStep, "this.navigationGeneration += 1") {
+		t.Errorf("history navigation must invalidate pending mutations; source:\n%s", viewGameStep)
+	}
+	for _, method := range []string{
+		"async forkHere()",
+		"async activate()",
+		"async confirmPlacement()",
+		"async takeAction(type, options = {})",
+		"async shootTarget(targetOrUnitId)",
+		"async resolveChoice(option)",
+		"async resolveCombatChoice(combatChoice, distanceMm = 0)",
+	} {
+		source := appMethodSource(t, appJS, method)
+		for _, requirement := range []string{"this.gameNavigationContext()", "this.gameNavigationIsCurrent(navigationContext)"} {
+			if !strings.Contains(source, requirement) {
+				t.Errorf("%s must guard response installation with %q; source:\n%s", method, requirement, source)
+			}
 		}
 	}
 	gameURL := appMethodSource(t, appJS, "gameURL(game = this.game, step = game === this.game ? this.viewStep : this.gameStep(game), preserveStep = false)")

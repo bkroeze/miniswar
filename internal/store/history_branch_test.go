@@ -3,7 +3,6 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -69,7 +68,10 @@ func TestNormalizedStepsForkSharingAndInheritedAccess(t *testing.T) {
 	}
 	child.ID = "fork-child"
 	ancestorCreatedAt := child.CreatedAt
-	if err := st.ForkGame(root.ID, 1, &child, 2); err != nil {
+	root.ActionHistory = append(root.ActionHistory, game.ActionRecord{Index: 1, Type: game.ActionResolveChoice})
+	root.SelectedGameID = child.ID
+	root.StateVersion = 3
+	if err := st.AcceptFork(root, 1, &child, 1, 2); err != nil {
 		t.Fatal(err)
 	}
 	if child.ParentGameID != root.ID || child.ForkStep != 1 || child.StateVersion != 3 {
@@ -97,8 +99,8 @@ func TestNormalizedStepsForkSharingAndInheritedAccess(t *testing.T) {
 	if err := st.SaveMutation(&child, 1, stepOne, 3); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.Snapshot(root.ID, 2); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("root step 2 error = %v, want sql.ErrNoRows", err)
+	if _, err := st.Snapshot(root.ID, 2); err != nil {
+		t.Fatalf("root acceptance step: %v", err)
 	}
 	childSteps, err := st.Snapshots(child.ID)
 	if err != nil {
@@ -147,8 +149,8 @@ func TestNormalizedStepsForkSharingAndInheritedAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	rewound.ID = root.ID
-	rewound.StateVersion = 3
-	if err := st.SaveRewind(rewound, -1, 2); err != nil {
+	rewound.StateVersion = 4
+	if err := st.SaveRewind(rewound, -1, 3); err != nil {
 		t.Fatal(err)
 	}
 	rewoundRoot, err := st.GetGame(root.ID)

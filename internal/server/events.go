@@ -85,24 +85,10 @@ func (h *gameEventHub) publish(gameID string, event gameEvent) {
 	h.publishLocked(gameID, event)
 }
 
-func (h *gameEventHub) moveAndPublish(sourceID, targetID string, event gameEvent) {
+func (h *gameEventHub) publishFork(sourceID, targetID string, event gameEvent) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-
-	if sourceID != targetID {
-		sourceSubscribers := h.subscribers[sourceID]
-		if len(sourceSubscribers) > 0 {
-			targetSubscribers := h.subscribers[targetID]
-			if targetSubscribers == nil {
-				targetSubscribers = make(map[chan gameEvent]struct{}, len(sourceSubscribers))
-				h.subscribers[targetID] = targetSubscribers
-			}
-			for updates := range sourceSubscribers {
-				targetSubscribers[updates] = struct{}{}
-			}
-		}
-		delete(h.subscribers, sourceID)
-	}
+	h.publishLocked(sourceID, event)
 	h.publishLocked(targetID, event)
 }
 
@@ -146,7 +132,7 @@ func (s *Server) publishFork(sourceID string, fork *game.Game, messages []string
 	if err != nil {
 		return
 	}
-	s.events.moveAndPublish(sourceID, fork.ID, event)
+	s.events.publishFork(sourceID, fork.ID, event)
 }
 
 func (s *Server) gameEvents(w http.ResponseWriter, r *http.Request) {

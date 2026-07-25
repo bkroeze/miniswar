@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"miniswar/internal/game"
@@ -124,6 +126,9 @@ func (s *Server) getGame(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, err)
 		return
 	}
+	if redirectSelectedGame(w, r, g) {
+		return
+	}
 	response := gameResponse(g, nil, nil, nil)
 	response.AccessRequired, err = s.store.GameAccessRequired(g.ID)
 	if err != nil {
@@ -157,6 +162,7 @@ func (s *Server) getGameStep(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case step == currentStep:
 		response := gameResponse(g, nil, nil, nil)
+		response.ReadOnly = g.SelectedGameID != ""
 		response.AccessRequired = accessRequired
 		writeJSON(w, http.StatusOK, response)
 		return
@@ -200,6 +206,14 @@ func (s *Server) forkGame(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusNotFound
 		}
 		writeError(w, status, err)
+		return
+	}
+	if redirectSelectedGame(w, r, source) {
+		return
+	}
+	accessRequired, err := s.store.GameAccessRequired(source.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
 	var req game.ForkRequest
@@ -271,11 +285,6 @@ func (s *Server) forkGame(w http.ResponseWriter, r *http.Request) {
 		s.writeMutationError(w, source.ID, err)
 		return
 	}
-	accessRequired, err := s.store.GameAccessRequired(source.ID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
 	response := gameResponse(source, &rec, nil, []string{message})
 	response.AccessRequired = accessRequired
 	s.publishGame(source)
@@ -286,6 +295,9 @@ func (s *Server) placeUnit(w http.ResponseWriter, r *http.Request) {
 	g, err := s.store.GetGame(r.PathValue("id"))
 	if err != nil {
 		writeError(w, http.StatusNotFound, err)
+		return
+	}
+	if redirectSelectedGame(w, r, g) {
 		return
 	}
 	var req game.PlacementRequest
@@ -324,6 +336,9 @@ func (s *Server) activate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, err)
 		return
 	}
+	if redirectSelectedGame(w, r, g) {
+		return
+	}
 	var req game.ActivateRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, err)
@@ -358,6 +373,9 @@ func (s *Server) action(w http.ResponseWriter, r *http.Request) {
 	g, err := s.store.GetGame(r.PathValue("id"))
 	if err != nil {
 		writeError(w, http.StatusNotFound, err)
+		return
+	}
+	if redirectSelectedGame(w, r, g) {
 		return
 	}
 	var req game.ActionRequest
@@ -402,6 +420,11 @@ func (s *Server) resolveForkChoice(w http.ResponseWriter, source *game.Game, req
 	}
 	if req.Choice != game.ChoiceAccept && req.Choice != game.ChoiceDecline {
 		writeErrorMessage(w, http.StatusBadRequest, "fork choice must be accept or decline")
+		return
+	}
+	accessRequired, err := s.store.GameAccessRequired(source.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
 	before, err := game.Snapshot(source)
@@ -462,11 +485,6 @@ func (s *Server) resolveForkChoice(w http.ResponseWriter, source *game.Game, req
 		s.writeMutationError(w, source.ID, err)
 		return
 	}
-	accessRequired, err := s.store.GameAccessRequired(fork.ID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
 	message = fmt.Sprintf("Forked game %s at step %d after player %d accepted.", source.ID, pending.Step, req.PlayerID)
 	response := gameResponse(fork, nil, nil, []string{message})
 	response.AccessRequired = accessRequired
@@ -481,7 +499,25 @@ func (s *Server) actions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, err)
 		return
 	}
+	if redirectSelectedGame(w, r, g) {
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "stateVersion": g.StateVersion, "actions": g.ActionHistory})
+}
+
+func redirectSelectedGame(w http.ResponseWriter, r *http.Request, g *game.Game) bool {
+	if g == nil || g.SelectedGameID == "" {
+		return false
+	}
+	sourcePrefix := "/api/games/" + r.PathValue("id")
+	targetPrefix := "/api/games/" + url.PathEscape(g.SelectedGameID)
+	target := strings.Replace(r.URL.Path, sourcePrefix, targetPrefix, 1)
+	if r.URL.RawQuery != "" {
+		target += "?" + r.URL.RawQuery
+	}
+	w.Header().Set("Location", target)
+	w.WriteHeader(http.StatusTemporaryRedirect)
+	return true
 }
 
 func (s *Server) rewind(w http.ResponseWriter, r *http.Request) {

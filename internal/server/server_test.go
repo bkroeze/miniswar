@@ -1169,7 +1169,7 @@ func TestForkGameRestoresViewedStepWithoutMutatingSource(t *testing.T) {
 		t.Fatalf("fork origin feedback = %#v", forked.Messages)
 	}
 
-	sourceAfterFork := getAgentState(t, handler, source.ID)
+	sourceAfterFork := decodeAgentResponse(t, rawRequest(handler, http.MethodGet, "/api/games/"+source.ID+"/steps/4", ""), http.StatusOK)
 	if sourceAfterFork.StateVersion != source.StateVersion+2 || len(sourceAfterFork.Game.ActionHistory) != 4 || sourceAfterFork.Game.ParentGameID != "" || sourceAfterFork.Game.PendingChoice != nil {
 		t.Fatalf("fork mutated source = version %d history %d parent %q", sourceAfterFork.StateVersion, len(sourceAfterFork.Game.ActionHistory), sourceAfterFork.Game.ParentGameID)
 	}
@@ -1178,6 +1178,18 @@ func TestForkGameRestoresViewedStepWithoutMutatingSource(t *testing.T) {
 	}
 	if forked.Game.SelectedGameID != "" {
 		t.Fatalf("fork inherited selected game %q", forked.Game.SelectedGameID)
+	}
+	redirected := rawRequest(handler, http.MethodGet, "/api/games/"+source.ID, "")
+	if redirected.Code != http.StatusTemporaryRedirect || redirected.Header().Get("Location") != "/api/games/"+forked.Game.ID {
+		t.Fatalf("source redirect = status %d location %q", redirected.Code, redirected.Header().Get("Location"))
+	}
+	redirectedAction := rawRequest(handler, http.MethodPost, "/api/games/"+source.ID+"/actions", `{}`)
+	if redirectedAction.Code != http.StatusTemporaryRedirect || redirectedAction.Header().Get("Location") != "/api/games/"+forked.Game.ID+"/actions" {
+		t.Fatalf("source action redirect = status %d location %q", redirectedAction.Code, redirectedAction.Header().Get("Location"))
+	}
+	sourceStep := decodeAgentResponse(t, rawRequest(handler, http.MethodGet, fmt.Sprintf("/api/games/%s/steps/%d", source.ID, sourceAfterFork.CurrentStep), ""), http.StatusOK)
+	if !sourceStep.ReadOnly {
+		t.Fatal("selected source current step must remain read-only")
 	}
 	childCurrent := getAgentState(t, handler, forked.Game.ID)
 	if childCurrent.Game.ParentGameID != source.ID || childCurrent.Game.ForkStep != 1 || childCurrent.CurrentStep != 1 || childCurrent.ViewStep != 1 || len(childCurrent.Timeline) != 1 {
@@ -1196,17 +1208,7 @@ func TestForkGameRestoresViewedStepWithoutMutatingSource(t *testing.T) {
 	}
 
 	sourceAfter := sourceAfterFork.Game
-	assertJSONError(t, rawRequest(handler, http.MethodPost, "/api/games/"+source.ID+"/fork", fmt.Sprintf(`{"expectedStateVersion":%d,"playerId":1,"step":-1}`, sourceAfter.StateVersion)), http.StatusBadRequest, "step must be between 0 and 4")
-	assertJSONError(t, rawRequest(handler, http.MethodPost, "/api/games/"+source.ID+"/fork", fmt.Sprintf(`{"expectedStateVersion":%d,"playerId":1,"step":5}`, sourceAfter.StateVersion)), http.StatusBadRequest, "step must be between 0 and 4")
-
-	activeUnit := firstUnitForPlayer(sourceAfter, sourceAfter.ActivePlayer)
-	mutationBody := fmt.Sprintf(`{"expectedStateVersion":%d,"playerId":%d,"unitId":%q}`, sourceAfter.StateVersion, activeUnit.PlayerID, activeUnit.ID)
-	decodeAgentResponse(t, rawRequest(handler, http.MethodPost, "/api/games/"+source.ID+"/activate", mutationBody), http.StatusOK)
-	stale := decodeAgentResponse(t, rawRequest(handler, http.MethodPost, "/api/games/"+source.ID+"/fork", forkBody), http.StatusConflict)
-	if stale.OK || stale.StateVersion != sourceAfter.StateVersion+1 || len(stale.Errors) != 1 || !strings.Contains(stale.Errors[0], "state version conflict") {
-		t.Fatalf("stale fork response = %#v", stale)
-	}
-	rewindBody := fmt.Sprintf(`{"expectedStateVersion":%d,"actionIndex":0}`, stale.StateVersion)
+	rewindBody := fmt.Sprintf(`{"expectedStateVersion":%d,"actionIndex":0}`, sourceAfter.StateVersion)
 	adminToken := handler.(interface{ AdminToken() string }).AdminToken()
 	rewound := decodeAgentResponse(t, bearerRequest(handler, http.MethodPost, "/api/games/"+source.ID+"/rewind", rewindBody, adminToken), http.StatusOK)
 	if rewound.Game.SelectedGameID != forked.Game.ID {

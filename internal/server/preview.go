@@ -13,6 +13,9 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, err)
 		return
 	}
+	if redirectSelectedGame(w, r, g) {
+		return
+	}
 
 	var payload struct {
 		game.ActionRequest

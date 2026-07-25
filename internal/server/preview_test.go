@@ -223,6 +223,9 @@ func TestOpenAPIRoute(t *testing.T) {
 		"Winning player, or 0 for an active game or completed draw.",
 		"Numeric steps are branch-local",
 		"may exceed `currentStep`",
+		"full history in `game.actionHistory`",
+		"Current-step responses omit",
+		"declining preserves the source game's pre-request active player, activation, and phase.",
 	} {
 		if !strings.Contains(body, contractRequirement) {
 			t.Fatalf("OpenAPI contract is missing %q", contractRequirement)

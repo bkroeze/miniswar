@@ -255,7 +255,7 @@ paths:
       tags: [Games]
       operationId: getGame
       summary: Get current game state
-      description: Returns the authoritative state, latest version, full timeline, step positions, complete legal action data, and normalized next decision.
+      description: Returns the authoritative current state with its full history in `game.actionHistory`, latest version, step positions, complete legal action data, and normalized next decision.
       responses:
         '200':
           description: Current game state.
@@ -278,11 +278,13 @@ paths:
       operationId: getGameStep
       summary: Get a historical game step
       description: |
-        Returns the displayed state after exactly `step` actions while `timeline`,
-        `currentStep`, and `stateVersion` continue to describe the source game's latest
-        durable state. Numeric steps are branch-local and never resolve to an ancestor's
-        immutable fork origin. Earlier responses and current accepted-source responses set
-        `readOnly: true`; their options MUST NOT be submitted as gameplay mutations.
+        Returns the displayed state after exactly `step` actions. Earlier-step responses
+        include the source game's full latest history in `timeline`, while `currentStep`
+        and `stateVersion` describe its latest durable state. Current-step responses omit
+        `timeline` because `game.actionHistory` already contains that full history.
+        Numeric steps are branch-local and never resolve to an ancestor's immutable fork
+        origin. Earlier responses and current accepted-source responses set `readOnly:
+        true`; their options MUST NOT be submitted as gameplay mutations.
         Historical steps may be forked with the latest version only while the source has
         no selected child. Accepted-source histories are inspection-only.
         Step navigation does not require closing the source game's SSE subscription.
@@ -335,7 +337,7 @@ paths:
         be the source game's latest version, even when the selected step is historical.
         The opponent resolves the returned `resolve_choice` decision with `accept` or
         `decline`. Acceptance atomically creates the child and moves both player sessions;
-        decline returns control to the requester on the source game.
+        declining preserves the source game's pre-request active player, activation, and phase.
       security:
         - PlayerBearer: []
         - {}

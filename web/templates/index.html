@@ -283,7 +283,7 @@
                   <div class="history-entry">
                     <label for="history-step-0"><strong>Step 0: Initial state</strong></label>
                     <p class="history-summary">Game setup before the first action.</p>
-                    <a class="history-parent-link" x-show="game?.parentGameId && Number(game?.forkStep) === 0" :href="parentGameURL()">Parent game at fork point</a>
+                    <a class="history-parent-link" x-show="game?.parentGameId && Number(game?.forkStep) === 0" :href="parentGameURL()">Fork origin</a>
                   </div>
                 </li>
                 <template x-for="(action, actionOffset) in timeline" :key="`${action.index}-${action.createdAt || actionOffset}`">
@@ -292,7 +292,7 @@
                     <div class="history-entry">
                       <label :for="`history-step-${timelineStep(action, actionOffset)}`"><strong x-text="actionHistoryTitle(action, timelineStep(action, actionOffset))"></strong></label>
                       <p class="history-summary" x-text="actionHistoryDetail(action)"></p>
-                      <a class="history-parent-link" x-show="game?.parentGameId && Number(game?.forkStep) === timelineStep(action, actionOffset)" :href="parentGameURL()">Parent game at fork point</a>
+                      <a class="history-parent-link" x-show="game?.parentGameId && Number(game?.forkStep) === timelineStep(action, actionOffset)" :href="parentGameURL()">Fork origin</a>
                     </div>
                   </li>
                 </template>

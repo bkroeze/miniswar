@@ -331,7 +331,10 @@ function createMiniswarApp() {
           try {
             response = await this.api(`/api/games/${encodeURIComponent(childGameId)}`);
           } catch {}
-          if (response?.ok && response.game?.id === childGameId) break;
+          if (response?.ok && response.game?.id) {
+            response = await this.followSelectedGame(response);
+            if (response?.ok && response.game?.id) break;
+          }
           response = null;
           if (!(await this.waitForGameEventRetry(100 * 2 ** attempt, generation))) return;
         }
@@ -342,7 +345,7 @@ function createMiniswarApp() {
           generation !== this.gameEventGeneration ||
           this.game?.id !== sourceGameId
         ) return;
-        this.copyPlayerAccessTokens(sourceGameId, childGameId);
+        this.copyPlayerAccessTokens(sourceGameId, response.game.id);
         await this.setGameFromResponse(response, {
           resetSelection: true,
           allowGameChange: true,
@@ -877,7 +880,7 @@ function createMiniswarApp() {
             errors: [`Unable to load selected game ${selectedGameId}. Check your connection and try again.`],
           };
         }
-        if (!selected?.ok || selected.game?.id !== selectedGameId) {
+        if (!selected?.ok || !selected.game?.id || visited.has(selected.game.id)) {
           return {
             ok: false,
             errors: [
@@ -887,7 +890,7 @@ function createMiniswarApp() {
             ],
           };
         }
-        this.copyPlayerAccessTokens(response.game.id, selectedGameId);
+        this.copyPlayerAccessTokens(response.game.id, selected.game.id);
         response = selected;
       }
       return response;
@@ -943,7 +946,7 @@ function createMiniswarApp() {
 
     parentGameURL() {
       if (!this.game?.parentGameId) return "";
-      return `/games/${encodeURIComponent(this.game.parentGameId)}/steps/${Number(this.game.forkStep) || 0}`;
+      return `/games/${encodeURIComponent(this.game.id)}/steps/${Number(this.game.forkStep) || 0}`;
     },
 
     syncGameURL(game = this.game, options = {}) {
@@ -1055,12 +1058,12 @@ function createMiniswarApp() {
           }),
         });
         if (!this.gameNavigationIsCurrent(navigationContext) || this.game?.id !== sourceGameId) return;
+        const installed = await this.installMutationResponse(response, navigationContext, { resetSelection: true });
+        if (!installed) return;
         if (!response.ok || !response.game?.id) {
           this.messages = [...(response.messages || []), ...(response.errors || [])];
           return;
         }
-        const installed = await this.setGameFromResponse(response, { resetSelection: true });
-        if (!installed) return;
         this.messages = [...(response.messages || []), ...(response.errors || [])];
       } catch {
         if (this.game?.id === sourceGameId) {
@@ -1178,10 +1181,8 @@ function createMiniswarApp() {
         method: "POST",
         body: JSON.stringify({ playerId: this.game.activePlayer, unitId: unit.id }),
       });
-      if (!this.gameNavigationIsCurrent(navigationContext)) return;
-      if (response.ok) {
-        await this.setGameFromResponse(response);
-      }
+      const installed = await this.installMutationResponse(response, navigationContext);
+      if (!installed) return;
       this.messages = [...(response.messages || []), ...(response.errors || [])];
     },
 
@@ -1200,10 +1201,10 @@ function createMiniswarApp() {
           facingDeg: this.placementPreview.facingDeg,
         }),
       });
-      if (!this.gameNavigationIsCurrent(navigationContext)) return;
+      const installed = await this.installMutationResponse(response, navigationContext, { resetSelection: true });
+      if (!installed) return;
       if (response.ok) {
         this.placementPreview = null;
-        await this.setGameFromResponse(response, { resetSelection: true });
       }
       this.messages = [...(response.messages || []), ...(response.errors || [])];
       if (!response.ok) {
@@ -1225,10 +1226,8 @@ function createMiniswarApp() {
         method: "POST",
         body: JSON.stringify(payload),
       });
-      if (!this.gameNavigationIsCurrent(navigationContext)) return;
-      if (response.ok) {
-        await this.setGameFromResponse(response, { resetPivotAxis: true });
-      }
+      const installed = await this.installMutationResponse(response, navigationContext, { resetPivotAxis: true });
+      if (!installed) return;
       this.messages = [...(response.messages || []), ...(response.errors || [])];
     },
 
@@ -1251,10 +1250,8 @@ function createMiniswarApp() {
         method: "POST",
         body: JSON.stringify(payload),
       });
-      if (!this.gameNavigationIsCurrent(navigationContext)) return;
-      if (response.ok) {
-        await this.setGameFromResponse(response, { resetPivotAxis: true });
-      }
+      const installed = await this.installMutationResponse(response, navigationContext, { resetPivotAxis: true });
+      if (!installed) return;
       this.messages = [...(response.messages || []), ...(response.errors || [])];
     },
 
@@ -1280,26 +1277,8 @@ function createMiniswarApp() {
         method: "POST",
         body: JSON.stringify(payload),
       });
-      if (!this.gameNavigationIsCurrent(navigationContext)) return;
-      const responseGameId = response.game?.id;
-      const currentGameId = this.game?.id;
-      if (currentGameId !== sourceGameId && currentGameId !== responseGameId) return;
-      if (response.ok) {
-        const handoffFromSource = Boolean(
-          currentGameId === sourceGameId &&
-          responseGameId &&
-          responseGameId !== sourceGameId
-        );
-        if (responseGameId && responseGameId !== sourceGameId) {
-          this.copyPlayerAccessTokens(sourceGameId, responseGameId);
-        }
-        const installed = await this.setGameFromResponse(response, {
-          resetPivotAxis: true,
-          allowGameChange: handoffFromSource,
-          ...(handoffFromSource ? { preserveStepURL: false } : {}),
-        });
-        if (!installed) return;
-      }
+      const installed = await this.installMutationResponse(response, navigationContext, { resetPivotAxis: true });
+      if (!installed) return;
       this.messages = [...(response.messages || []), ...(response.errors || [])];
     },
 
@@ -1350,11 +1329,23 @@ function createMiniswarApp() {
         method: "POST",
         body: JSON.stringify(payload),
       });
-      if (!this.gameNavigationIsCurrent(navigationContext)) return;
-      if (response.ok) {
-        await this.setGameFromResponse(response, { resetPivotAxis: true });
-      }
+      const installed = await this.installMutationResponse(response, navigationContext, { resetPivotAxis: true });
+      if (!installed) return;
       this.messages = [...(response.messages || []), ...(response.errors || [])];
+    },
+
+    async installMutationResponse(response, navigationContext, options = {}) {
+      if (!this.gameNavigationIsCurrent(navigationContext)) return false;
+      if (!response?.game?.id) return true;
+      const sourceGameId = this.game?.id;
+      const responseGameId = response.game.id;
+      const handoff = Boolean(sourceGameId && responseGameId !== sourceGameId);
+      if (handoff) this.copyPlayerAccessTokens(sourceGameId, responseGameId);
+      return this.setGameFromResponse(response, {
+        ...options,
+        allowGameChange: handoff,
+        ...(handoff ? { preserveStepURL: false } : {}),
+      });
     },
 
 
@@ -1390,13 +1381,6 @@ function createMiniswarApp() {
 
       const response = await fetch(path, request);
       const payload = await response.json();
-      if (response.status === 409 && payload.game) {
-        if (this.game?.id === payload.game.id && this.viewStep < this.currentStep) {
-          this.applyTimelineFromResponse(payload);
-        } else {
-          await this.setGameFromResponse(payload);
-        }
-      }
       return payload;
     },
 

@@ -1191,6 +1191,10 @@ func TestForkGameRestoresViewedStepWithoutMutatingSource(t *testing.T) {
 	if !sourceStep.ReadOnly {
 		t.Fatal("selected source current step must remain read-only")
 	}
+	sourceHistory := decodeAgentResponse(t, rawRequest(handler, http.MethodGet, "/api/games/"+source.ID+"/steps/1", ""), http.StatusOK)
+	if !sourceHistory.ReadOnly || sourceHistory.Game.SelectedGameID != forked.Game.ID {
+		t.Fatalf("selected source history = readOnly %v selected %q", sourceHistory.ReadOnly, sourceHistory.Game.SelectedGameID)
+	}
 	childCurrent := getAgentState(t, handler, forked.Game.ID)
 	if childCurrent.Game.ParentGameID != source.ID || childCurrent.Game.ForkStep != 1 || childCurrent.CurrentStep != 1 || childCurrent.ViewStep != 1 || len(childCurrent.Timeline) != 1 {
 		t.Fatalf("child current response = %#v", childCurrent)
@@ -1213,6 +1217,15 @@ func TestForkGameRestoresViewedStepWithoutMutatingSource(t *testing.T) {
 	rewound := decodeAgentResponse(t, bearerRequest(handler, http.MethodPost, "/api/games/"+source.ID+"/rewind", rewindBody, adminToken), http.StatusOK)
 	if rewound.Game.SelectedGameID != forked.Game.ID {
 		t.Fatalf("rewind changed selected game to %q, want %q", rewound.Game.SelectedGameID, forked.Game.ID)
+	}
+	childRewindBody := fmt.Sprintf(`{"expectedStateVersion":%d,"actionIndex":-1}`, forked.StateVersion)
+	deepRewind := decodeAgentResponse(t, bearerRequest(handler, http.MethodPost, "/api/games/"+forked.Game.ID+"/rewind", childRewindBody, adminToken), http.StatusOK)
+	if deepRewind.CurrentStep != 0 {
+		t.Fatalf("child rewind current step = %d, want 0", deepRewind.CurrentStep)
+	}
+	origin := decodeAgentResponse(t, rawRequest(handler, http.MethodGet, "/api/games/"+forked.Game.ID+"/steps/1", ""), http.StatusOK)
+	if origin.Game.ID != forked.Game.ID || origin.Game.ParentGameID != source.ID || origin.ViewStep != 1 || origin.CurrentStep != 0 || !origin.ReadOnly {
+		t.Fatalf("immutable fork origin = %#v", origin)
 	}
 }
 

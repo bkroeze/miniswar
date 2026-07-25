@@ -556,10 +556,8 @@ func TestBrowserHistoryPansAndForksExplicitly(t *testing.T) {
 	resolveChoice := appMethodSource(t, appJS, "async resolveChoice(option)")
 	for _, requirement := range []string{
 		"const sourceGameId = this.game.id",
-		"currentGameId !== sourceGameId && currentGameId !== responseGameId",
-		"currentGameId === sourceGameId",
-		"this.copyPlayerAccessTokens(sourceGameId, responseGameId)",
-		"allowGameChange: handoffFromSource",
+		"this.gameNavigationContext()",
+		"this.installMutationResponse(response, navigationContext",
 	} {
 		if !strings.Contains(resolveChoice, requirement) {
 			t.Errorf("fork choice handoff is missing %q; source:\n%s", requirement, resolveChoice)
@@ -591,7 +589,7 @@ func TestBrowserHistoryPansAndForksExplicitly(t *testing.T) {
 		}
 	}
 	followSelected := appMethodSource(t, appJS, "async followSelectedGame(response)")
-	for _, requirement := range []string{"response.game.selectedGameId", "visited.has(response.game.id)", "this.copyPlayerAccessTokens(response.game.id, selectedGameId)", "Unable to load selected game", "catch {"} {
+	for _, requirement := range []string{"response.game.selectedGameId", "visited.has(response.game.id)", "this.copyPlayerAccessTokens(response.game.id, selected.game.id)", "Unable to load selected game", "catch {"} {
 		if !strings.Contains(followSelected, requirement) {
 			t.Errorf("durable selected-game recovery is missing %q; source:\n%s", requirement, followSelected)
 		}
@@ -603,8 +601,10 @@ func TestBrowserHistoryPansAndForksExplicitly(t *testing.T) {
 		}
 	}
 	followFork := appMethodSource(t, appJS, "async followForkFromEvents(sourceGameId, childGameId, generation, notification)")
-	if !strings.Contains(followFork, "this.preserveStepURL") {
-		t.Errorf("explicit history pins must block fork handoff; source:\n%s", followFork)
+	for _, requirement := range []string{"this.preserveStepURL", "this.followSelectedGame(response)", "response.game.id"} {
+		if !strings.Contains(followFork, requirement) {
+			t.Errorf("fork handoff is missing %q; source:\n%s", requirement, followFork)
+		}
 	}
 	setGameFromResponse := appMethodSource(t, appJS, "async setGameFromResponse(response, options = {})")
 	for _, requirement := range []string{`hasOwnProperty.call(options, "preserveStepURL")`, "this.preserveStepURL = Boolean(options.preserveStepURL)"} {
@@ -626,15 +626,29 @@ func TestBrowserHistoryPansAndForksExplicitly(t *testing.T) {
 		"async resolveCombatChoice(combatChoice, distanceMm = 0)",
 	} {
 		source := appMethodSource(t, appJS, method)
-		for _, requirement := range []string{"this.gameNavigationContext()", "this.gameNavigationIsCurrent(navigationContext)"} {
+		for _, requirement := range []string{"this.gameNavigationContext()", "this.installMutationResponse(response, navigationContext"} {
 			if !strings.Contains(source, requirement) {
 				t.Errorf("%s must guard response installation with %q; source:\n%s", method, requirement, source)
 			}
 		}
 	}
+	installMutation := appMethodSource(t, appJS, "async installMutationResponse(response, navigationContext, options = {})")
+	for _, requirement := range []string{"this.gameNavigationIsCurrent(navigationContext)", "allowGameChange: handoff", "preserveStepURL: false", "this.copyPlayerAccessTokens(sourceGameId, responseGameId)"} {
+		if !strings.Contains(installMutation, requirement) {
+			t.Errorf("mutation handoff is missing %q; source:\n%s", requirement, installMutation)
+		}
+	}
+	api := appMethodSource(t, appJS, "async api(path, options = {})")
+	if strings.Contains(api, "this.setGameFromResponse(") || strings.Contains(api, "this.applyTimelineFromResponse(") {
+		t.Errorf("transport helper must not install conflict responses before navigation guards; source:\n%s", api)
+	}
 	gameURL := appMethodSource(t, appJS, "gameURL(game = this.game, step = game === this.game ? this.viewStep : this.gameStep(game), preserveStep = false)")
 	if !strings.Contains(gameURL, "step === this.currentStep") || !strings.Contains(gameURL, "return `/games/${encodeURIComponent(game.id)}`") {
 		t.Errorf("active game URLs must be resumable without a step suffix; source:\n%s", gameURL)
+	}
+	parentURL := appMethodSource(t, appJS, "parentGameURL()")
+	if !strings.Contains(parentURL, "encodeURIComponent(this.game.id)") {
+		t.Errorf("fork-origin links must remain on the immutable child branch; source:\n%s", parentURL)
 	}
 }
 

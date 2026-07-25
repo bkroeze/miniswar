@@ -117,6 +117,7 @@ create table if not exists games (
   state_version integer not null default 1,
   parent_game_id text,
   fork_step integer not null default 0,
+  fork_step_id integer references steps(id),
   created_at text not null,
   updated_at text not null
 );
@@ -242,6 +243,7 @@ create table if not exists army_units (
 		{"games", "state_version", `alter table games add column state_version integer not null default 1`},
 		{"games", "parent_game_id", `alter table games add column parent_game_id text`},
 		{"games", "fork_step", `alter table games add column fork_step integer not null default 0`},
+		{"games", "fork_step_id", `alter table games add column fork_step_id integer references steps(id)`},
 		{"game_player_access", "redemption_key_hash", `alter table game_player_access add column redemption_key_hash text`},
 		{"game_player_access", "selected_game_id", `alter table game_player_access add column selected_game_id text references games(id)`},
 		{"army_template_units", "attached_to_unit_id", `alter table army_template_units add column attached_to_unit_id text`},
@@ -263,7 +265,18 @@ create table if not exists army_units (
 	if _, err := s.db.Exec(`update catalog_units set race = nation where race = ''`); err != nil {
 		return err
 	}
-	return s.migrateLegacySnapshots()
+	if err := s.migrateLegacySnapshots(); err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`
+update games
+set fork_step_id = (
+  select gs.step_id
+  from game_steps gs
+  where gs.game_id = games.id and gs.step_index = games.fork_step
+)
+where parent_game_id is not null and fork_step_id is null`)
+	return err
 }
 
 func (s *Store) tableHasColumn(table, column string) (bool, error) {
@@ -423,6 +436,11 @@ where not exists (
   select 1
   from game_steps
   where game_steps.step_id = steps.id
+)
+and not exists (
+  select 1
+  from games
+  where games.fork_step_id = steps.id
 )`)
 	return err
 }
@@ -744,9 +762,9 @@ where game_id = ? and step_index = ?`, source.ID, step).Scan(&linkedStepID); err
 		return err
 	}
 	if _, err := tx.Exec(`
-insert into games(id, state_json, state_version, parent_game_id, fork_step, created_at, updated_at)
-values (?, ?, ?, ?, ?, ?, ?)`,
-		fork.ID, forkState, fork.StateVersion, source.ID, step, timestamp, timestamp); err != nil {
+insert into games(id, state_json, state_version, parent_game_id, fork_step, fork_step_id, created_at, updated_at)
+values (?, ?, ?, ?, ?, ?, ?, ?)`,
+		fork.ID, forkState, fork.StateVersion, source.ID, step, linkedStepID, timestamp, timestamp); err != nil {
 		return err
 	}
 	linked, err := tx.Exec(`
@@ -839,6 +857,16 @@ select s.state_json
 from game_steps gs
 join steps s on s.id = gs.step_id
 where gs.game_id = ? and gs.step_index = ?`, gameID, normalizedStep(actionIndex)).Scan(&state)
+	return state, err
+}
+
+func (s *Store) ForkOrigin(gameID string) (string, error) {
+	var state string
+	err := s.db.QueryRow(`
+select s.state_json
+from games g
+join steps s on s.id = g.fork_step_id
+where g.id = ?`, gameID).Scan(&state)
 	return state, err
 }
 

@@ -166,11 +166,16 @@ func (s *Server) getGameStep(w http.ResponseWriter, r *http.Request) {
 		response.AccessRequired = accessRequired
 		writeJSON(w, http.StatusOK, response)
 		return
-	case step > currentStep:
+	}
+	var state string
+	if g.ParentGameID != "" && step == g.ForkStep {
+		state, err = s.store.ForkOrigin(g.ID)
+	} else if step > currentStep {
 		writeErrorMessage(w, http.StatusNotFound, "game step "+strconv.Itoa(step)+" not found")
 		return
+	} else {
+		state, err = s.store.Snapshot(g.ID, step)
 	}
-	state, err := s.store.Snapshot(g.ID, step)
 	if err != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(err, sql.ErrNoRows) {
@@ -186,6 +191,7 @@ func (s *Server) getGameStep(w http.ResponseWriter, r *http.Request) {
 	}
 	stepGame.ID = g.ID
 	stepGame.ParentGameID = g.ParentGameID
+	stepGame.SelectedGameID = g.SelectedGameID
 	stepGame.ForkStep = g.ForkStep
 	stepGame.Snapshots = g.Snapshots
 	response := gameResponse(stepGame, nil, nil, nil)

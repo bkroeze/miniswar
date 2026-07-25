@@ -181,6 +181,13 @@ func TestNormalizedStepsForkSharingAndInheritedAccess(t *testing.T) {
 	if len(childSteps) != 3 {
 		t.Fatalf("rewind pruned shared child links: %#v", childSteps)
 	}
+	origin, err := st.ForkOrigin(child.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if origin != stepOne {
+		t.Fatal("fork origin changed after rewinding its source")
+	}
 }
 
 func TestOpenMigratesLegacySnapshotsIdempotently(t *testing.T) {

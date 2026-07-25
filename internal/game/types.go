@@ -15,7 +15,9 @@ const (
 	ActionDiscorporate    = "discorporate"
 	ActionFireBreath      = "fire_breath"
 	ActionPoisonousBreath = "poisonous_breath"
+	ActionRequestFork     = "request_fork"
 
+	ChoiceAccept  = "accept"
 	ChoiceDecline = "decline"
 
 	PlayerControlHuman  = "human"
@@ -114,6 +116,9 @@ type UnitStats struct {
 
 type Game struct {
 	ID                  string               `json:"id"`
+	ParentGameID        string               `json:"parentGameId,omitempty"`
+	SelectedGameID      string               `json:"selectedGameId,omitempty"`
+	ForkStep            int                  `json:"forkStep"`
 	StateVersion        int64                `json:"stateVersion"`
 	Round               int                  `json:"round"`
 	ActivePlayer        int                  `json:"activePlayer"`
@@ -133,6 +138,7 @@ type Game struct {
 	Engagements         []CombatEngagement   `json:"engagements,omitempty"`
 	PendingCombatChoice *PendingCombatChoice `json:"pendingCombatChoice,omitempty"`
 	PendingChoice       *PendingChoice       `json:"pendingChoice,omitempty"`
+	PendingForkRequest  *PendingForkRequest  `json:"pendingForkRequest,omitempty"`
 	CommandChain        *CommandChain        `json:"commandChain,omitempty"`
 	StagedResolution    *StagedResolution    `json:"stagedResolution,omitempty"`
 }
@@ -262,6 +268,12 @@ type ChoiceOption struct {
 	TargetMiniKey string `json:"targetMiniKey,omitempty"`
 	DieIndex      *int   `json:"dieIndex,omitempty"`
 	Value         *int   `json:"value,omitempty"`
+}
+
+type PendingForkRequest struct {
+	RequesterPlayerID int `json:"requesterPlayerId"`
+	ResponderPlayerID int `json:"responderPlayerId"`
+	Step              int `json:"step"`
 }
 
 type CommandChain struct {
@@ -532,20 +544,31 @@ type APIResponse struct {
 	AccessToken    string                   `json:"accessToken,omitempty"`
 	PlayerAccess   []PlayerAccessCredential `json:"playerAccess,omitempty"`
 	AccessRequired bool                     `json:"accessRequired,omitempty"`
+	Timeline       []ActionRecord           `json:"timeline,omitempty"`
+	CurrentStep    int                      `json:"currentStep"`
+	ViewStep       int                      `json:"viewStep"`
 }
 
 type GameSummary struct {
-	ID            string `json:"id"`
-	StateVersion  int64  `json:"stateVersion"`
-	CreatedAt     string `json:"createdAt"`
-	UpdatedAt     string `json:"updatedAt"`
-	Round         int    `json:"round"`
-	Phase         string `json:"phase"`
-	ActivePlayer  int    `json:"activePlayer"`
-	BattlemapID   string `json:"battlemapId"`
-	Battlemap     string `json:"battlemap"`
-	ActionCount   int    `json:"actionCount"`
-	SnapshotCount int    `json:"snapshotCount"`
+	ID             string `json:"id"`
+	StateVersion   int64  `json:"stateVersion"`
+	ParentGameID   string `json:"parentGameId,omitempty"`
+	ForkStep       int    `json:"forkStep"`
+	CreatedAt      string `json:"createdAt"`
+	UpdatedAt      string `json:"updatedAt"`
+	Status         string `json:"status"`
+	WinnerPlayerID int    `json:"winnerPlayerId"`
+	Round          int    `json:"round"`
+	Phase          string `json:"phase"`
+	ActivePlayer   int    `json:"activePlayer"`
+	BattlemapID    string `json:"battlemapId"`
+	Battlemap      string `json:"battlemap"`
+	ActionCount    int    `json:"actionCount"`
+	SnapshotCount  int    `json:"snapshotCount"`
+	Player1Race    string `json:"player1Race"`
+	Player1Points  int    `json:"player1Points"`
+	Player2Race    string `json:"player2Race"`
+	Player2Points  int    `json:"player2Points"`
 }
 
 type ActivateRequest struct {
@@ -566,7 +589,7 @@ type PlacementRequest struct {
 type ActionRequest struct {
 	ExpectedStateVersion int64   `json:"expectedStateVersion"`
 	PlayerID             int     `json:"playerId"`
-	UnitID               string  `json:"unitId"`
+	UnitID               string  `json:"unitId,omitempty"`
 	Type                 string  `json:"type"`
 	Direction            string  `json:"direction,omitempty"`
 	DistanceMM           float64 `json:"distanceMm,omitempty"`
@@ -586,4 +609,10 @@ type ActionRequest struct {
 type RewindRequest struct {
 	ExpectedStateVersion int64 `json:"expectedStateVersion"`
 	ActionIndex          int   `json:"actionIndex"`
+}
+
+type ForkRequest struct {
+	ExpectedStateVersion int64 `json:"expectedStateVersion"`
+	PlayerID             int   `json:"playerId"`
+	Step                 int   `json:"step"`
 }

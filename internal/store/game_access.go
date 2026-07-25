@@ -2,7 +2,6 @@ package store
 
 import (
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"time"
 
@@ -25,7 +24,7 @@ func (s *Store) CreateGame(g *game.Game, initialSnapshot string, access []GamePl
 	if g.StateVersion <= 0 {
 		g.StateVersion = 1
 	}
-	state, err := json.Marshal(g)
+	state, err := game.Snapshot(g)
 	if err != nil {
 		return err
 	}
@@ -42,19 +41,19 @@ func (s *Store) CreateGame(g *game.Game, initialSnapshot string, access []GamePl
 	defer tx.Rollback()
 	timestamp := time.Now().UTC().Format(time.RFC3339Nano)
 	if _, err := tx.Exec(`
-insert into games(id, state_json, state_version, created_at, updated_at)
-values (?, ?, ?, ?, ?)`, g.ID, string(state), g.StateVersion, g.CreatedAt.Format(time.RFC3339Nano), timestamp); err != nil {
+insert into games(id, state_json, state_version, parent_game_id, fork_step, created_at, updated_at)
+values (?, ?, ?, ?, ?, ?, ?)`,
+		g.ID, state, g.StateVersion, nullableHash(g.ParentGameID), g.ForkStep,
+		g.CreatedAt.Format(time.RFC3339Nano), timestamp); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`
-insert into snapshots(game_id, action_index, state_json, created_at)
-values (?, ?, ?, ?)`, g.ID, -1, initialSnapshot, timestamp); err != nil {
+	if err := insertLinkedStep(tx, g.ID, 0, initialSnapshot, timestamp, false); err != nil {
 		return err
 	}
 	for _, player := range access {
 		if _, err := tx.Exec(`
-insert into game_player_access(game_id, player_id, control, join_key_hash, access_token_hash, joined_at, created_at, updated_at)
-values (?, ?, ?, ?, ?, ?, ?, ?)`, g.ID, player.PlayerID, player.Control, nullableHash(player.JoinKeyHash), nullableHash(player.AccessTokenHash), nullableTime(player.JoinedAt), timestamp, timestamp); err != nil {
+insert into game_player_access(game_id, selected_game_id, player_id, control, join_key_hash, access_token_hash, joined_at, created_at, updated_at)
+values (?, ?, ?, ?, ?, ?, ?, ?, ?)`, g.ID, g.ID, player.PlayerID, player.Control, nullableHash(player.JoinKeyHash), nullableHash(player.AccessTokenHash), nullableTime(player.JoinedAt), timestamp, timestamp); err != nil {
 			return err
 		}
 	}
@@ -73,7 +72,7 @@ set redemption_key_hash = coalesce(redemption_key_hash, ?), access_token_hash = 
 where join_key_hash = ?
   and (redemption_key_hash is null or redemption_key_hash = ?)
   and (access_token_hash is null or access_token_hash = ?)
-returning game_id, player_id, control, joined_at`, redemptionKeyHash, accessTokenHash, joinedAt, joinedAt, joinKeyHash, redemptionKeyHash, accessTokenHash).Scan(
+returning coalesce(selected_game_id, game_id), player_id, control, joined_at`, redemptionKeyHash, accessTokenHash, joinedAt, joinedAt, joinKeyHash, redemptionKeyHash, accessTokenHash).Scan(
 		&access.GameID, &access.PlayerID, &access.Control, &access.JoinedAt,
 	)
 	if err != nil {
@@ -85,36 +84,61 @@ returning game_id, player_id, control, joined_at`, redemptionKeyHash, accessToke
 
 func (s *Store) GamePlayerAccessByTokenHash(accessTokenHash string) (GamePlayerAccess, error) {
 	var access GamePlayerAccess
+	var tokenHash, joinedAt sql.NullString
 	err := s.db.QueryRow(`
-select game_id, player_id, control, access_token_hash, joined_at
+select coalesce(selected_game_id, game_id), player_id, control, access_token_hash, joined_at
 from game_player_access
 where access_token_hash = ?`, accessTokenHash).Scan(
-		&access.GameID, &access.PlayerID, &access.Control, &access.AccessTokenHash, &access.JoinedAt,
+		&access.GameID, &access.PlayerID, &access.Control, &tokenHash, &joinedAt,
 	)
 	if err != nil {
 		return GamePlayerAccess{}, err
 	}
+	access.AccessTokenHash = tokenHash.String
+	access.JoinedAt = joinedAt.String
 	return access, nil
 }
 
 func (s *Store) GameAccessRequired(gameID string) (bool, error) {
 	var required bool
-	err := s.db.QueryRow(`select exists(select 1 from game_player_access where game_id = ?)`, gameID).Scan(&required)
+	err := s.db.QueryRow(`
+with recursive lineage(game_id, parent_game_id) as (
+  select id, parent_game_id from games where id = ?
+  union
+  select g.id, g.parent_game_id
+  from games g
+  join lineage l on g.id = l.parent_game_id
+)
+select exists(
+  select 1
+  from lineage l
+  join game_player_access a on a.game_id = l.game_id
+)`, gameID).Scan(&required)
 	return required, err
 }
 
 func (s *Store) GamePlayerAccessTokenHash(gameID string, playerID int) (bool, string, error) {
-	var count int
-	var tokenHash sql.NullString
-	err := s.db.QueryRow(`
-select count(*), max(case when player_id = ? then access_token_hash end)
-from game_player_access
-where game_id = ?`, playerID, gameID).Scan(&count, &tokenHash)
-	if err != nil {
-		return false, "", err
+	required, err := s.GameAccessRequired(gameID)
+	if err != nil || !required {
+		return required, "", err
 	}
-	if count == 0 {
-		return false, "", nil
+	var tokenHash sql.NullString
+	err = s.db.QueryRow(`
+with recursive lineage(game_id, parent_game_id, depth) as (
+  select id, parent_game_id, 0 from games where id = ?
+  union all
+  select g.id, g.parent_game_id, l.depth + 1
+  from games g
+  join lineage l on g.id = l.parent_game_id
+)
+select a.access_token_hash
+from lineage l
+join game_player_access a on a.game_id = l.game_id
+where a.player_id = ?
+order by l.depth
+limit 1`, gameID, playerID).Scan(&tokenHash)
+	if err != nil && err != sql.ErrNoRows {
+		return false, "", err
 	}
 	return true, tokenHash.String, nil
 }

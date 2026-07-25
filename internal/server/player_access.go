@@ -188,6 +188,41 @@ func (s *Server) authorizePlayerMutation(w http.ResponseWriter, r *http.Request,
 	return true
 }
 
+func (s *Server) authorizeGameMutation(w http.ResponseWriter, r *http.Request, gameID string) (bool, bool) {
+	required, err := s.store.GameAccessRequired(gameID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return false, false
+	}
+	if !required {
+		return false, true
+	}
+	credential, ok := bearerCredential(r)
+	if !ok {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		writeErrorMessage(w, http.StatusUnauthorized, "valid bearer access token required for game")
+		return true, false
+	}
+	credentialHash := hashCredential(credential)
+	authorized := false
+	for playerID := 1; playerID <= 2; playerID++ {
+		_, expectedHash, err := s.store.GamePlayerAccessTokenHash(gameID, playerID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return true, false
+		}
+		if expectedHash != "" && subtle.ConstantTimeCompare([]byte(expectedHash), []byte(credentialHash)) == 1 {
+			authorized = true
+		}
+	}
+	if !authorized {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		writeErrorMessage(w, http.StatusUnauthorized, "valid bearer access token required for game")
+		return true, false
+	}
+	return true, true
+}
+
 func (s *Server) authorizeAdmin(w http.ResponseWriter, r *http.Request) bool {
 	credential, ok := bearerCredential(r)
 	if !ok || subtle.ConstantTimeCompare([]byte(s.adminTokenHash), []byte(hashCredential(credential))) != 1 {

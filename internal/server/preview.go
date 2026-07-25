@@ -13,6 +13,9 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, err)
 		return
 	}
+	if redirectSelectedGame(w, r, g) {
+		return
+	}
 
 	var payload struct {
 		game.ActionRequest
@@ -27,6 +30,10 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request) {
 		req.FacingDeg = *payload.FacingDeg
 	}
 	if !requireStateVersion(w, g, req.ExpectedStateVersion) {
+		return
+	}
+	if req.Type == game.ActionResolveChoice && g.PendingForkRequest != nil {
+		writeErrorMessage(w, http.StatusBadRequest, "fork decisions cannot be previewed; submit the advertised choice to the actions endpoint")
 		return
 	}
 	randomRollIndex := g.RandomRollIndex

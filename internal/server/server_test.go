@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -933,7 +934,7 @@ func TestListGamesReturnsSummaries(t *testing.T) {
 	if empty.Code != http.StatusOK || !strings.Contains(empty.Body.String(), `"games":[]`) {
 		t.Fatalf("empty game list = %d %s, want explicit games array", empty.Code, empty.Body.String())
 	}
-	createBody := `{"battlemapId":"forest_wall","player1Units":[{"baseWidthMm":25,"baseDepthMm":25,"count":5}],"player2Units":[{"baseWidthMm":25,"baseDepthMm":25,"count":5}]}`
+	createBody := `{"battlemapId":"forest_wall","player1Units":[{"baseWidthMm":25,"baseDepthMm":25,"count":5,"race":"Elf","stats":{"pts":7}}],"player2Units":[{"baseWidthMm":25,"baseDepthMm":25,"count":5,"race":"Orc","stats":{"pts":9}}]}`
 	res := request(t, srv, http.MethodPost, "/api/games", createBody)
 	if res.Code != http.StatusCreated {
 		t.Fatalf("create status %d: %s", res.Code, res.Body.String())
@@ -970,6 +971,21 @@ func TestListGamesReturnsSummaries(t *testing.T) {
 	if summary.UpdatedAt == "" {
 		t.Fatal("summary missing updated timestamp")
 	}
+	if summary.CreatedAt == "" {
+		t.Fatal("summary missing creation timestamp")
+	}
+	if summary.Status != "active" {
+		t.Fatalf("summary status %q, want active", summary.Status)
+	}
+	if summary.WinnerPlayerID != 0 {
+		t.Fatalf("active summary winner %d, want 0", summary.WinnerPlayerID)
+	}
+	if summary.Player1Race != "Elf" || summary.Player1Points != 35 {
+		t.Fatalf("player 1 summary = (%q, %d), want (Elf, 35)", summary.Player1Race, summary.Player1Points)
+	}
+	if summary.Player2Race != "Orc" || summary.Player2Points != 45 {
+		t.Fatalf("player 2 summary = (%q, %d), want (Orc, 45)", summary.Player2Race, summary.Player2Points)
+	}
 
 	unit := firstUnplacedUnitForPlayer(created.Game, created.Game.ActivePlayer)
 	x, y := placementPoint(unit.PlayerID)
@@ -991,6 +1007,29 @@ func TestListGamesReturnsSummaries(t *testing.T) {
 	}
 	if summary.SnapshotCount != 2 {
 		t.Fatalf("summary snapshot count after placement %d, want 2", summary.SnapshotCount)
+	}
+
+	completed, err := st.GetGame(created.Game.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	completed.WinnerPlayerID = 1
+	completed.Phase = "complete"
+	if err := st.SaveGame(completed); err != nil {
+		t.Fatal(err)
+	}
+	res = request(t, srv, http.MethodGet, "/api/games", "")
+	if res.Code != http.StatusOK {
+		t.Fatalf("list completed game status %d: %s", res.Code, res.Body.String())
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	if listed.Games[0].Status != "complete" {
+		t.Fatalf("completed summary status %q, want complete", listed.Games[0].Status)
+	}
+	if listed.Games[0].WinnerPlayerID != 1 {
+		t.Fatalf("completed summary winner %d, want 1", listed.Games[0].WinnerPlayerID)
 	}
 }
 
@@ -1069,6 +1108,190 @@ func TestGetGameStepReturnsSnapshotWithoutRewindingCurrentGame(t *testing.T) {
 	}
 	if !strings.Contains(res.Body.String(), "Miniswar") {
 		t.Fatalf("game step page did not serve app shell: %s", res.Body.String())
+	}
+}
+
+func TestForkGameRestoresViewedStepWithoutMutatingSource(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "fork.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	handler := New(st, game.NewEngine(1)).Routes()
+	created := decodeAgentResponse(t, rawRequest(handler, http.MethodPost, "/api/games", `{"battlemapId":"old_road","player1":{"baseWidthMm":25,"baseDepthMm":25,"count":5},"player2":{"baseWidthMm":25,"baseDepthMm":25,"count":5}}`), http.StatusCreated)
+	source := created.Game
+	for range 2 {
+		unit := firstUnplacedUnitForPlayer(source, source.ActivePlayer)
+		x, y := placementPoint(unit.PlayerID)
+		body := fmt.Sprintf(`{"expectedStateVersion":%d,"playerId":%d,"unitId":%q,"x":%d,"y":%d}`, source.StateVersion, unit.PlayerID, unit.ID, x, y)
+		placed := decodeAgentResponse(t, rawRequest(handler, http.MethodPost, "/api/games/"+source.ID+"/placements", body), http.StatusOK)
+		source = placed.Game
+	}
+
+	historical := decodeAgentResponse(t, rawRequest(handler, http.MethodGet, "/api/games/"+source.ID+"/steps/1", ""), http.StatusOK)
+	if !historical.ReadOnly || historical.Game.ID != source.ID || historical.Game.ParentGameID != "" || historical.Game.ForkStep != 0 {
+		t.Fatalf("historical branch identity = readOnly %v game %#v", historical.ReadOnly, historical.Game)
+	}
+	if historical.StateVersion != source.StateVersion || historical.CurrentStep != 2 || historical.ViewStep != 1 {
+		t.Fatalf("historical coordinates = version %d current %d view %d, want %d/2/1", historical.StateVersion, historical.CurrentStep, historical.ViewStep, source.StateVersion)
+	}
+	if historical.Game.StateVersion != source.StateVersion-1 {
+		t.Fatalf("historical game version = %d, want exact viewed version %d", historical.Game.StateVersion, source.StateVersion-1)
+	}
+	if len(historical.Game.ActionHistory) != 1 || len(historical.Timeline) != 2 {
+		t.Fatalf("historical histories = game %d timeline %d, want 1/2", len(historical.Game.ActionHistory), len(historical.Timeline))
+	}
+
+	forkBody := fmt.Sprintf(`{"expectedStateVersion":%d,"playerId":1,"step":1}`, source.StateVersion)
+	requested := decodeAgentResponse(t, rawRequest(handler, http.MethodPost, "/api/games/"+source.ID+"/fork", forkBody), http.StatusAccepted)
+	if requested.Game.PendingForkRequest == nil || requested.Game.PendingChoice == nil || requested.Game.PendingChoice.PlayerID != 2 {
+		t.Fatalf("fork request state = %#v", requested.Game)
+	}
+	if decisionJSON := string(mustJSON(t, requested.Decision)); strings.Contains(decisionJSON, `"unitId":""`) {
+		t.Fatalf("unit-less fork decision emitted an invalid empty unitId: %s", decisionJSON)
+	}
+	decisionBody := fmt.Sprintf(`{"expectedStateVersion":%d,"playerId":2,"type":"resolve_choice","choice":"accept"}`, requested.StateVersion)
+	forkRecorder := rawRequest(handler, http.MethodPost, "/api/games/"+source.ID+"/actions", decisionBody)
+	forked := decodeAgentResponse(t, forkRecorder, http.StatusCreated)
+	if forked.Game.ID == source.ID || forked.Game.ParentGameID != source.ID || forked.Game.ForkStep != 1 {
+		t.Fatalf("fork identity = %#v, source %q", forked.Game, source.ID)
+	}
+	if got := forkRecorder.Header().Get("Location"); got != "/api/games/"+forked.Game.ID {
+		t.Fatalf("fork Location = %q", got)
+	}
+	if forked.StateVersion != source.StateVersion+2 || forked.Game.StateVersion != source.StateVersion+2 {
+		t.Fatalf("fork versions = response %d game %d, want %d", forked.StateVersion, forked.Game.StateVersion, source.StateVersion+2)
+	}
+	if forked.CurrentStep != 1 || forked.ViewStep != 1 || len(forked.Timeline) != 0 || len(forked.Game.ActionHistory) != 1 {
+		t.Fatalf("fork history coordinates = current %d view %d timeline %d game %d", forked.CurrentStep, forked.ViewStep, len(forked.Timeline), len(forked.Game.ActionHistory))
+	}
+	if len(forked.Messages) != 1 || !strings.Contains(forked.Messages[0], source.ID) {
+		t.Fatalf("fork origin feedback = %#v", forked.Messages)
+	}
+
+	sourceAfterFork := decodeAgentResponse(t, rawRequest(handler, http.MethodGet, "/api/games/"+source.ID+"/steps/4", ""), http.StatusOK)
+	if sourceAfterFork.StateVersion != source.StateVersion+2 || len(sourceAfterFork.Game.ActionHistory) != 4 || sourceAfterFork.Game.ParentGameID != "" || sourceAfterFork.Game.PendingChoice != nil {
+		t.Fatalf("fork mutated source = version %d history %d parent %q", sourceAfterFork.StateVersion, len(sourceAfterFork.Game.ActionHistory), sourceAfterFork.Game.ParentGameID)
+	}
+	if sourceAfterFork.Game.SelectedGameID != forked.Game.ID {
+		t.Fatalf("source selected game = %q, want %q", sourceAfterFork.Game.SelectedGameID, forked.Game.ID)
+	}
+	if forked.Game.SelectedGameID != "" {
+		t.Fatalf("fork inherited selected game %q", forked.Game.SelectedGameID)
+	}
+	redirected := rawRequest(handler, http.MethodGet, "/api/games/"+source.ID, "")
+	if redirected.Code != http.StatusTemporaryRedirect || redirected.Header().Get("Location") != "/api/games/"+forked.Game.ID {
+		t.Fatalf("source redirect = status %d location %q", redirected.Code, redirected.Header().Get("Location"))
+	}
+	redirectedAction := rawRequest(handler, http.MethodPost, "/api/games/"+source.ID+"/actions", `{}`)
+	if redirectedAction.Code != http.StatusTemporaryRedirect || redirectedAction.Header().Get("Location") != "/api/games/"+forked.Game.ID+"/actions" {
+		t.Fatalf("source action redirect = status %d location %q", redirectedAction.Code, redirectedAction.Header().Get("Location"))
+	}
+	sourceStep := decodeAgentResponse(t, rawRequest(handler, http.MethodGet, fmt.Sprintf("/api/games/%s/steps/%d", source.ID, sourceAfterFork.CurrentStep), ""), http.StatusOK)
+	if !sourceStep.ReadOnly {
+		t.Fatal("selected source current step must remain read-only")
+	}
+	sourceHistory := decodeAgentResponse(t, rawRequest(handler, http.MethodGet, "/api/games/"+source.ID+"/steps/1", ""), http.StatusOK)
+	if !sourceHistory.ReadOnly || sourceHistory.Game.SelectedGameID != forked.Game.ID {
+		t.Fatalf("selected source history = readOnly %v selected %q", sourceHistory.ReadOnly, sourceHistory.Game.SelectedGameID)
+	}
+	childCurrent := getAgentState(t, handler, forked.Game.ID)
+	if childCurrent.Game.ParentGameID != source.ID || childCurrent.Game.ForkStep != 1 || childCurrent.CurrentStep != 1 || childCurrent.ViewStep != 1 || len(childCurrent.Timeline) != 0 {
+		t.Fatalf("child current response = %#v", childCurrent)
+	}
+	originAtTip := decodeAgentResponse(t, rawRequest(handler, http.MethodGet, "/api/games/"+forked.Game.ID+"/fork-origin", ""), http.StatusOK)
+	if !originAtTip.ReadOnly || originAtTip.ViewStep != childCurrent.ViewStep {
+		t.Fatalf("fork origin at branch tip = %#v", originAtTip)
+	}
+	listed := decodeAgentResponse(t, rawRequest(handler, http.MethodGet, "/api/games", ""), http.StatusOK)
+	var childSummary *game.GameSummary
+	for index := range listed.Games {
+		if listed.Games[index].ID == forked.Game.ID {
+			childSummary = &listed.Games[index]
+			break
+		}
+	}
+	if childSummary == nil || childSummary.ParentGameID != source.ID || childSummary.ForkStep != 1 {
+		t.Fatalf("fork summary = %#v", childSummary)
+	}
+
+	sourceAfter := sourceAfterFork.Game
+	rewindBody := fmt.Sprintf(`{"expectedStateVersion":%d,"actionIndex":0}`, sourceAfter.StateVersion)
+	adminToken := handler.(interface{ AdminToken() string }).AdminToken()
+	rewound := decodeAgentResponse(t, bearerRequest(handler, http.MethodPost, "/api/games/"+source.ID+"/rewind", rewindBody, adminToken), http.StatusOK)
+	if rewound.Game.SelectedGameID != forked.Game.ID {
+		t.Fatalf("rewind changed selected game to %q, want %q", rewound.Game.SelectedGameID, forked.Game.ID)
+	}
+	childRewindBody := fmt.Sprintf(`{"expectedStateVersion":%d,"actionIndex":-1}`, forked.StateVersion)
+	deepRewind := decodeAgentResponse(t, bearerRequest(handler, http.MethodPost, "/api/games/"+forked.Game.ID+"/rewind", childRewindBody, adminToken), http.StatusOK)
+	if deepRewind.CurrentStep != 0 {
+		t.Fatalf("child rewind current step = %d, want 0", deepRewind.CurrentStep)
+	}
+	numericOrigin := rawRequest(handler, http.MethodGet, "/api/games/"+forked.Game.ID+"/steps/1", "")
+	if numericOrigin.Code != http.StatusNotFound {
+		t.Fatalf("rewound child numeric step = %d, want 404", numericOrigin.Code)
+	}
+	origin := decodeAgentResponse(t, rawRequest(handler, http.MethodGet, "/api/games/"+forked.Game.ID+"/fork-origin", ""), http.StatusOK)
+	if origin.Game.ID != forked.Game.ID || origin.Game.ParentGameID != source.ID || origin.ViewStep != 1 || origin.CurrentStep != 0 || !origin.ReadOnly {
+		t.Fatalf("immutable fork origin = %#v", origin)
+	}
+	originPage := rawRequest(handler, http.MethodGet, "/games/"+forked.Game.ID+"/fork-origin", "")
+	if originPage.Code != http.StatusOK || !strings.Contains(originPage.Body.String(), "Miniswar") {
+		t.Fatalf("fork origin page = %d: %s", originPage.Code, originPage.Body.String())
+	}
+}
+
+func TestDocumentedErrorResponseOmitsGameCoordinates(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "errors.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	response := rawRequest(New(st, game.NewEngine(1)).Routes(), http.MethodGet, "/api/games/missing", "")
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("status = %d: %s", response.Code, response.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"currentStep", "viewStep"} {
+		if _, exists := body[field]; exists {
+			t.Fatalf("error response unexpectedly includes %s: %s", field, response.Body.String())
+		}
+	}
+}
+
+func TestDeclinedForkPreservesActiveTurn(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "declined-fork.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	handler := New(st, game.NewEngine(1)).Routes()
+	created := decodeAgentResponse(t, rawRequest(handler, http.MethodPost, "/api/games", `{"battlemapId":"old_road","player1":{"baseWidthMm":25,"baseDepthMm":25,"count":1},"player2":{"baseWidthMm":25,"baseDepthMm":25,"count":1}}`), http.StatusCreated)
+	current := created
+	for range 2 {
+		unit := firstUnplacedUnitForPlayer(current.Game, current.Game.ActivePlayer)
+		x, y := placementPoint(unit.PlayerID)
+		body := fmt.Sprintf(`{"expectedStateVersion":%d,"playerId":%d,"unitId":%q,"x":%d,"y":%d}`, current.StateVersion, unit.PlayerID, unit.ID, x, y)
+		current = decodeAgentResponse(t, rawRequest(handler, http.MethodPost, "/api/games/"+current.Game.ID+"/placements", body), http.StatusOK)
+	}
+	activePlayer := current.Game.ActivePlayer
+	activeUnit := current.Game.Units[activePlayer-1]
+	activationBody := fmt.Sprintf(`{"expectedStateVersion":%d,"playerId":%d,"unitId":%q}`, current.StateVersion, activePlayer, activeUnit.ID)
+	active := decodeAgentResponse(t, rawRequest(handler, http.MethodPost, "/api/games/"+current.Game.ID+"/activate", activationBody), http.StatusOK)
+	requesterPlayerID := 3 - activePlayer
+	requestBody := fmt.Sprintf(`{"expectedStateVersion":%d,"playerId":%d,"step":0}`, active.StateVersion, requesterPlayerID)
+	requested := decodeAgentResponse(t, rawRequest(handler, http.MethodPost, "/api/games/"+created.Game.ID+"/fork", requestBody), http.StatusAccepted)
+	decisionBody := fmt.Sprintf(`{"expectedStateVersion":%d,"playerId":%d,"type":"resolve_choice","choice":"decline"}`, requested.StateVersion, activePlayer)
+	declined := decodeAgentResponse(t, rawRequest(handler, http.MethodPost, "/api/games/"+created.Game.ID+"/actions", decisionBody), http.StatusOK)
+	if declined.Game.ID != created.Game.ID || declined.Game.ActivePlayer != activePlayer || declined.Game.PendingChoice != nil || declined.Game.PendingForkRequest != nil {
+		t.Fatalf("declined fork state = %#v", declined.Game)
+	}
+	if declined.Game.Phase != active.Game.Phase || !reflect.DeepEqual(declined.Game.CurrentActivation, active.Game.CurrentActivation) {
+		t.Fatalf("declined fork changed active turn from phase %q activation %#v to phase %q activation %#v", active.Game.Phase, active.Game.CurrentActivation, declined.Game.Phase, declined.Game.CurrentActivation)
 	}
 }
 
@@ -1903,7 +2126,7 @@ func request(t *testing.T, handler http.Handler, method, path, body string) *htt
 	t.Helper()
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	if method == http.MethodPost && len(parts) == 4 && parts[0] == "api" && parts[1] == "games" &&
-		slices.Contains([]string{"placements", "activate", "actions", "rewind", "preview"}, parts[3]) {
+		slices.Contains([]string{"placements", "activate", "actions", "fork", "rewind", "preview"}, parts[3]) {
 		var payload map[string]any
 		if json.Unmarshal([]byte(body), &payload) == nil {
 			if _, supplied := payload["expectedStateVersion"]; !supplied {

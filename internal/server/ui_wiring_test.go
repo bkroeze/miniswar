@@ -16,6 +16,7 @@ func TestUITemplateEventHandlersReferenceImplementedAppMethods(t *testing.T) {
 
 	templatePaths := []string{
 		"web/templates/index.html",
+		"web/templates/games.html",
 		"web/templates/battlemaps.html",
 		"web/templates/armies.html",
 	}
@@ -330,14 +331,26 @@ func TestBrowserJoinAndSeatControlUIWiring(t *testing.T) {
 		t.Errorf("seat scoping must restore persisted tokens on reload; source:\n%s", playerToken)
 	}
 
-	setGameFromResponse := appMethodSource(t, appJS, "async setGameFromResponse(response, options = {})")
+	applyTimeline := appMethodSource(t, appJS, "applyTimelineFromResponse(response)")
 	for _, requirement := range []string{
+		`latestStateVersion < this.timelineStateVersion) return false`,
 		`Object.prototype.hasOwnProperty.call(response, "accessRequired")`,
 		`this.gameAccessRequired = Boolean(response.accessRequired)`,
 		`response.game.id !== this.game?.id`,
+		`this.assignedPlayerGameId = response.game?.id`,
+		`this.assignedPlayerGameId = ""`,
+	} {
+		if !strings.Contains(applyTimeline, requirement) {
+			t.Errorf("response accessRequired handling must include %q; source:\n%s", requirement, applyTimeline)
+		}
+	}
+	setGameFromResponse := appMethodSource(t, appJS, "async setGameFromResponse(response, options = {})")
+	for _, requirement := range []string{
+		`responseGameId !== currentGameId && !options.allowGameChange`,
+		`if (!this.applyTimelineFromResponse(response)) return false`,
 	} {
 		if !strings.Contains(setGameFromResponse, requirement) {
-			t.Errorf("response accessRequired handling must include %q; source:\n%s", requirement, setGameFromResponse)
+			t.Errorf("response installation must include %q; source:\n%s", requirement, setGameFromResponse)
 		}
 	}
 
@@ -486,7 +499,10 @@ func TestLiveGameSSELifecycle(t *testing.T) {
 	refresh := appMethodSource(t, appJS, "async refreshGameFromEvents(gameId, generation)")
 	for _, requirement := range []string{
 		"await this.setGameFromResponse(response)",
+		"this.viewStep > this.currentStep",
 		"await this.waitForGameEventRetry",
+		"failures += 1",
+		"continue",
 		"generation !== this.gameEventGeneration || this.game?.id !== gameId",
 		"this.startGameEvents()",
 	} {
@@ -494,27 +510,203 @@ func TestLiveGameSSELifecycle(t *testing.T) {
 			t.Errorf("refreshGameFromEvents is missing %q; source:\n%s", requirement, refresh)
 		}
 	}
+	followFork := appMethodSource(t, appJS, "async followForkFromEvents(sourceGameId, childGameId, generation, notification)")
+	for _, requirement := range []string{"allowGameChange: true", "this.preserveStepURL", "navigationGeneration !== this.navigationGeneration", "await this.refreshGameFromEvents(sourceGameId, generation)"} {
+		if !strings.Contains(followFork, requirement) {
+			t.Errorf("accepted fork event handoff is missing %q; source:\n%s", requirement, followFork)
+		}
+	}
 	closeEvents := appMethodSource(t, appJS, "closeGameEvents()")
 	if !strings.Contains(closeEvents, "gameEventSource?.close()") {
 		t.Errorf("closeGameEvents must close the active stream; source:\n%s", closeEvents)
 	}
 	setGame := appMethodSource(t, appJS, "async setGameFromResponse(response, options = {})")
-	if !strings.Contains(setGame, "if (this.isReadOnlyGame()) this.closeGameEvents()") || !strings.Contains(setGame, "else this.startGameEvents()") {
-		t.Errorf("setGameFromResponse must bind the SSE lifecycle to live state; source:\n%s", setGame)
+	if !strings.Contains(setGame, "this.startGameEvents()") {
+		t.Errorf("historical and live views must retain the game SSE subscription; source:\n%s", setGame)
 	}
 }
 
-func TestBrowserRewindSuppliesAdministratorToken(t *testing.T) {
-	appJS := mustReadFile(t, filepath.Join(repoRoot(t), "web/static/app.js"))
-	rewind := appMethodSource(t, appJS, "async rewind(actionIndex)")
-	for _, requirement := range []string{
-		`window.prompt("Enter the administrator token printed by the server.")`,
-		"Authorization: `Bearer ${this.adminToken}`",
-		`this.adminToken = ""`,
-	} {
-		if !strings.Contains(rewind, requirement) {
-			t.Errorf("rewind is missing %q; source:\n%s", requirement, rewind)
+func TestBrowserHistoryPansAndForksExplicitly(t *testing.T) {
+	root := repoRoot(t)
+	appJS := mustReadFile(t, filepath.Join(root, "web/static/app.js"))
+	viewStep := appMethodSource(t, appJS, "async viewGameStep(step)")
+	for _, requirement := range []string{"requestedStep", `/steps/${requestedStep}`, "this.game?.id !== gameId", "const installed = await this.setGameFromResponse(response", "if (!installed) return"} {
+		if !strings.Contains(viewStep, requirement) {
+			t.Errorf("viewGameStep is missing %q; source:\n%s", requirement, viewStep)
 		}
+	}
+	fork := appMethodSource(t, appJS, "async forkHere()")
+	for _, requirement := range []string{"/fork", "expectedStateVersion: this.timelineStateVersion", "playerId", "this.playerAccessToken(sourceGameId, playerId)", "this.game?.id !== sourceGameId", "if (!installed) return"} {
+		if !strings.Contains(fork, requirement) {
+			t.Errorf("forkHere is missing %q; source:\n%s", requirement, fork)
+		}
+	}
+	canFork := appMethodSource(t, appJS, "canForkViewedStep()")
+	for _, requirement := range []string{"!this.game.selectedGameId", "this.forkRequesterPlayerId(this.game.id) !== null"} {
+		if !strings.Contains(canFork, requirement) {
+			t.Errorf("fork availability is missing %q; source:\n%s", requirement, canFork)
+		}
+	}
+	requester := appMethodSource(t, appJS, "forkRequesterPlayerId(gameId)")
+	for _, requirement := range []string{"this.assignedPlayerGameId === gameId", "cached.some", "if (this.gameAccessRequired) return null"} {
+		if !strings.Contains(requester, requirement) {
+			t.Errorf("fork requester selection is missing %q; source:\n%s", requirement, requester)
+		}
+	}
+	resolveChoice := appMethodSource(t, appJS, "async resolveChoice(option)")
+	for _, requirement := range []string{
+		"const sourceGameId = this.game.id",
+		"this.gameNavigationContext()",
+		"this.installMutationResponse(response, navigationContext",
+	} {
+		if !strings.Contains(resolveChoice, requirement) {
+			t.Errorf("fork choice handoff is missing %q; source:\n%s", requirement, resolveChoice)
+		}
+	}
+	indexHTML := mustReadFile(t, filepath.Join(root, "web/templates/index.html"))
+	for _, requirement := range []string{`type="radio" name="history-step"`, `@change="viewGameStep(`, `@click="forkHere()"`} {
+		if !strings.Contains(indexHTML, requirement) {
+			t.Errorf("history controls are missing %q", requirement)
+		}
+	}
+	if strings.Contains(indexHTML, `@click="rewind(`) {
+		t.Error("history controls must not destructively rewind while panning")
+	}
+	if strings.Contains(indexHTML, "`${pendingChoice().unitId}`") || !strings.Contains(indexHTML, "pendingChoice().unitId].filter(Boolean)") {
+		t.Error("unit-less pending choices must omit undefined unit metadata")
+	}
+
+	selectedSession := appMethodSource(t, appJS, "async selectedSessionForGame(gameId)")
+	for _, requirement := range []string{`"/api/games/session"`, "this.cachedPlayerAccessEntries(gameId)", "this.copyPlayerAccessTokens(gameId, response.game.id)"} {
+		if !strings.Contains(selectedSession, requirement) {
+			t.Errorf("selected-session recovery is missing %q; source:\n%s", requirement, selectedSession)
+		}
+	}
+	loadGame := appMethodSource(t, appJS, "async loadGameFromLocation()")
+	for _, requirement := range []string{"reference.step === null", "this.selectedSessionForGame(reference.id)", "this.followSelectedGame(response)", "preserveStepURL: reference.step !== null"} {
+		if !strings.Contains(loadGame, requirement) {
+			t.Errorf("game-route recovery is missing %q; source:\n%s", requirement, loadGame)
+		}
+	}
+	followSelected := appMethodSource(t, appJS, "async followSelectedGame(response)")
+	for _, requirement := range []string{"response.game.selectedGameId", "visited.has(response.game.id)", "this.copyPlayerAccessTokens(response.game.id, selected.game.id)", "Unable to load selected game", "catch {"} {
+		if !strings.Contains(followSelected, requirement) {
+			t.Errorf("durable selected-game recovery is missing %q; source:\n%s", requirement, followSelected)
+		}
+	}
+	refreshFromEvents := appMethodSource(t, appJS, "async refreshGameFromEvents(gameId, generation)")
+	for _, requirement := range []string{"!this.preserveStepURL", "response = await this.followSelectedGame(response)", "allowGameChange: true"} {
+		if !strings.Contains(refreshFromEvents, requirement) {
+			t.Errorf("event recovery is missing %q; source:\n%s", requirement, refreshFromEvents)
+		}
+	}
+	followFork := appMethodSource(t, appJS, "async followForkFromEvents(sourceGameId, childGameId, generation, notification)")
+	for _, requirement := range []string{"this.preserveStepURL", "this.refreshGameFromEvents(sourceGameId, generation)", "this.followSelectedGame(response)", "response.game.id"} {
+		if !strings.Contains(followFork, requirement) {
+			t.Errorf("fork handoff is missing %q; source:\n%s", requirement, followFork)
+		}
+	}
+	savedGameURL := appMethodSource(t, appJS, "savedGameURL(saved)")
+	if strings.Contains(savedGameURL, "/steps/") || !strings.Contains(savedGameURL, "encodeURIComponent(saved.id)") {
+		t.Errorf("saved-game links must use the canonical resumable route; source:\n%s", savedGameURL)
+	}
+	setGameFromResponse := appMethodSource(t, appJS, "async setGameFromResponse(response, options = {})")
+	for _, requirement := range []string{`hasOwnProperty.call(options, "preserveStepURL")`, "this.preserveStepURL = Boolean(options.preserveStepURL)"} {
+		if !strings.Contains(setGameFromResponse, requirement) {
+			t.Errorf("step URL mode must persist via %q; source:\n%s", requirement, setGameFromResponse)
+		}
+	}
+	viewGameStep := appMethodSource(t, appJS, "async viewGameStep(step)")
+	if !strings.Contains(viewGameStep, "this.navigationGeneration += 1") {
+		t.Errorf("history navigation must invalidate pending mutations; source:\n%s", viewGameStep)
+	}
+	for _, method := range []string{
+		"async forkHere()",
+		"async activate()",
+		"async confirmPlacement()",
+		"async takeAction(type, options = {})",
+		"async shootTarget(targetOrUnitId)",
+		"async resolveChoice(option)",
+		"async resolveCombatChoice(combatChoice, distanceMm = 0)",
+	} {
+		source := appMethodSource(t, appJS, method)
+		for _, requirement := range []string{"this.gameNavigationContext()", "this.installMutationResponse(response, navigationContext"} {
+			if !strings.Contains(source, requirement) {
+				t.Errorf("%s must guard response installation with %q; source:\n%s", method, requirement, source)
+			}
+		}
+	}
+	installMutation := appMethodSource(t, appJS, "async installMutationResponse(response, navigationContext, options = {})")
+	for _, requirement := range []string{"this.gameNavigationIsCurrent(navigationContext)", "allowGameChange: handoff", "preserveStepURL: false", "this.copyPlayerAccessTokens(sourceGameId, responseGameId)"} {
+		if !strings.Contains(installMutation, requirement) {
+			t.Errorf("mutation handoff is missing %q; source:\n%s", requirement, installMutation)
+		}
+	}
+	api := appMethodSource(t, appJS, "async api(path, options = {})")
+	if strings.Contains(api, "this.setGameFromResponse(") || strings.Contains(api, "this.applyTimelineFromResponse(") {
+		t.Errorf("transport helper must not install conflict responses before navigation guards; source:\n%s", api)
+	}
+	gameURL := appMethodSource(t, appJS, "gameURL(game = this.game, step = game === this.game ? this.viewStep : this.gameStep(game), preserveStep = false)")
+	if !strings.Contains(gameURL, "step === this.currentStep") || !strings.Contains(gameURL, "return `/games/${encodeURIComponent(game.id)}`") {
+		t.Errorf("active game URLs must be resumable without a step suffix; source:\n%s", gameURL)
+	}
+	parentURL := appMethodSource(t, appJS, "parentGameURL()")
+	if !strings.Contains(parentURL, "encodeURIComponent(this.game.id)") || !strings.Contains(parentURL, "/fork-origin") {
+		t.Errorf("fork-origin links must remain on the immutable child branch; source:\n%s", parentURL)
+	}
+	routeReference := appMethodSource(t, appJS, "gameRouteReference()")
+	if !strings.Contains(routeReference, "/fork-origin") || !strings.Contains(routeReference, "origin: Boolean") {
+		t.Errorf("fork-origin routes must remain distinct from numeric history; source:\n%s", routeReference)
+	}
+	rejectReadOnly := appMethodSource(t, appJS, "rejectReadOnlyAction()")
+	if !strings.Contains(rejectReadOnly, "this.historyStepLoading") {
+		t.Errorf("history navigation must lock mutations; source:\n%s", rejectReadOnly)
+	}
+	reconcileMutation := appMethodSource(t, appJS, "async installMutationResponse(response, navigationContext, options = {})")
+	for _, requirement := range []string{"!response.ok && this.preserveStepURL", "this.applyTimelineFromResponse(response)", "this.applyAuthoritativeHistoryMetadata(response)"} {
+		if !strings.Contains(reconcileMutation, requirement) {
+			t.Errorf("pinned conflict reconciliation is missing %q; source:\n%s", requirement, reconcileMutation)
+		}
+	}
+}
+
+func TestHistoryVCRAndSidebarDisclosuresAreWired(t *testing.T) {
+	root := repoRoot(t)
+	appJS := mustReadFile(t, filepath.Join(root, "web/static/app.js"))
+	if !strings.Contains(appJS, "sidebarSections: { details: true, feedback: true, history: true }") {
+		t.Fatal("sidebar disclosure state must initialize each requested section as expanded")
+	}
+	toggle := appMethodSource(t, appJS, "toggleSidebarSection(section)")
+	if !strings.Contains(toggle, "this.sidebarSections[section] = !this.sidebarSections[section]") {
+		t.Errorf("toggleSidebarSection must invert the requested disclosure; source:\n%s", toggle)
+	}
+
+	indexHTML := mustReadFile(t, filepath.Join(root, "web/templates/index.html"))
+	for _, section := range []string{"details", "feedback", "history"} {
+		for _, requirement := range []string{
+			`@click="toggleSidebarSection('` + section + `')"`,
+			`aria-controls="` + section + `-section-body"`,
+			`x-show="sidebarSections.` + section + `"`,
+		} {
+			if !strings.Contains(indexHTML, requirement) {
+				t.Errorf("%s disclosure is missing %q", section, requirement)
+			}
+		}
+	}
+	for _, requirement := range []string{
+		`@click="viewGameStep(0)"`,
+		`@click="viewGameStep(viewStep - 1)"`,
+		"x-text=\"`Step ${viewStep} of ${currentStep}`\"",
+		`@click="viewGameStep(viewStep + 1)"`,
+		`@click="viewGameStep(currentStep)"`,
+		`:disabled="forkLoading || historyStepLoading`,
+	} {
+		if !strings.Contains(indexHTML, requirement) {
+			t.Errorf("history VCR controls are missing %q", requirement)
+		}
+	}
+	if !strings.Contains(indexHTML, `:disabled="historyStepLoading || isReadOnlyGame()"`) {
+		t.Error("pending decisions must be disabled while history navigation is loading")
 	}
 }
 
@@ -613,7 +805,7 @@ func TestHistoryUsesActionSummaries(t *testing.T) {
 	}
 
 	indexHTML := mustReadFile(t, filepath.Join(root, "web/templates/index.html"))
-	if !strings.Contains(indexHTML, `actionHistoryTitle(action)`) || !strings.Contains(indexHTML, `class="history-summary"`) {
+	if !strings.Contains(indexHTML, `actionHistoryTitle(action,`) || !strings.Contains(indexHTML, `class="history-summary"`) {
 		t.Errorf("history entries must render a human-readable title and summary")
 	}
 }

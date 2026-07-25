@@ -150,6 +150,54 @@ func TestAllHumanGameRemainsAuthless(t *testing.T) {
 	decodePlayerAccessResponse(t, rawRequest(srv, http.MethodPost, "/api/games/"+created.Game.ID+"/placements", body), http.StatusOK)
 }
 
+func TestProtectedForkAcceptsInheritedSeatTokenAndSessionFollowsDescendant(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "fork-access.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	handler := New(st, game.NewEngine(1)).Routes()
+	createBody := `{"player1Control":"human","player2Control":"remote","player1":{"baseWidthMm":25,"baseDepthMm":25,"count":5},"player2":{"baseWidthMm":25,"baseDepthMm":25,"count":5}}`
+	created := decodePlayerAccessResponse(t, rawRequest(handler, http.MethodPost, "/api/games", createBody), http.StatusCreated)
+	creator := playerCredential(t, created.PlayerAccess, 1)
+	remote := playerCredential(t, created.PlayerAccess, 2)
+	joined := decodePlayerAccessResponse(t, rawRequest(handler, http.MethodPost, "/api/games/join", `{"joinKey":"`+remote.JoinKey+`","redemptionKey":"redeem_`+strings.Repeat("c", 64)+`"}`), http.StatusOK)
+	forkBody := fmt.Sprintf(`{"expectedStateVersion":%d,"playerId":1,"step":0}`, created.StateVersion)
+
+	assertJSONError(t, bearerRequest(handler, http.MethodPost, "/api/games/"+created.Game.ID+"/fork", forkBody, ""), http.StatusUnauthorized, "valid bearer access token required for player 1")
+	assertJSONError(t, bearerRequest(handler, http.MethodPost, "/api/games/"+created.Game.ID+"/fork", forkBody, "invalid"), http.StatusUnauthorized, "valid bearer access token required for player 1")
+
+	firstRequest := decodePlayerAccessResponse(t, bearerRequest(handler, http.MethodPost, "/api/games/"+created.Game.ID+"/fork", forkBody, creator.AccessToken), http.StatusAccepted)
+	for playerID, token := range map[int]string{1: creator.AccessToken, 2: joined.AccessToken} {
+		session := decodePlayerAccessResponse(t, bearerRequest(handler, http.MethodGet, "/api/games/session", "", token), http.StatusOK)
+		if session.PlayerID != playerID || session.Game.ID != created.Game.ID {
+			t.Fatalf("player %d moved before acceptance: %#v", playerID, session)
+		}
+	}
+	firstDecision := fmt.Sprintf(`{"expectedStateVersion":%d,"playerId":2,"type":"resolve_choice","choice":"accept"}`, firstRequest.StateVersion)
+	first := decodePlayerAccessResponse(t, bearerRequest(handler, http.MethodPost, "/api/games/"+created.Game.ID+"/actions", firstDecision, joined.AccessToken), http.StatusCreated)
+	if !first.AccessRequired || first.Game.ParentGameID != created.Game.ID {
+		t.Fatalf("protected fork response = %#v", first)
+	}
+	secondBody := fmt.Sprintf(`{"expectedStateVersion":%d,"playerId":1,"step":0}`, first.StateVersion)
+	secondRequest := decodePlayerAccessResponse(t, bearerRequest(handler, http.MethodPost, "/api/games/"+first.Game.ID+"/fork", secondBody, creator.AccessToken), http.StatusAccepted)
+	secondDecision := fmt.Sprintf(`{"expectedStateVersion":%d,"playerId":2,"type":"resolve_choice","choice":"accept"}`, secondRequest.StateVersion)
+	second := decodePlayerAccessResponse(t, bearerRequest(handler, http.MethodPost, "/api/games/"+first.Game.ID+"/actions", secondDecision, joined.AccessToken), http.StatusCreated)
+	if !second.AccessRequired || second.Game.ParentGameID != first.Game.ID {
+		t.Fatalf("descendant fork response = %#v", second)
+	}
+
+	session := decodePlayerAccessResponse(t, bearerRequest(handler, http.MethodGet, "/api/games/session", "", creator.AccessToken), http.StatusOK)
+	if session.PlayerID != 1 || session.Game == nil || session.Game.ID != second.Game.ID || !session.AccessRequired {
+		t.Fatalf("descendant session response = %#v", session)
+	}
+	remoteSession := decodePlayerAccessResponse(t, bearerRequest(handler, http.MethodGet, "/api/games/session", "", joined.AccessToken), http.StatusOK)
+	if remoteSession.PlayerID != 2 || remoteSession.Game == nil || remoteSession.Game.ID != second.Game.ID || !remoteSession.AccessRequired {
+		t.Fatalf("remote descendant session response = %#v", remoteSession)
+	}
+}
+
 func TestCreateGameRejectsInvalidPlayerControlWithoutPersisting(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "test.sqlite"))
 	if err != nil {

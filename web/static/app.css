@@ -87,6 +87,9 @@ input:focus-visible,
 select:focus-visible,
 .remote-access-list code:focus-visible,
 .remote-access-modal:focus-visible,
+.button-link:focus-visible,
+.history-parent-link:focus-visible,
+.game-lineage-id:focus-visible,
 [role="button"]:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
@@ -269,8 +272,12 @@ h3 {
 
 .setup-body {
   min-width: 0;
-  display: grid;
+  min-height: 0;
+  height: calc(100dvh - 108px);
+  display: flex;
+  flex-direction: column;
   gap: 1rem;
+  overflow: hidden;
 }
 
 .sidebar-toggle {
@@ -297,6 +304,45 @@ h3 {
 .history-panel,
 .unit-detail,
 .detail-empty {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.details-panel,
+.feedback-panel,
+.history-panel {
+  flex: 0 0 auto;
+}
+
+.history-panel.is-expanded {
+  min-height: 0;
+  flex: 1 1 18rem;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.section-title-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 1.75rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: inherit;
+  font-weight: 700;
+  text-align: left;
+}
+
+.section-title-toggle:hover {
+  color: var(--accent);
+}
+
+.collapsible-section-body {
+  min-width: 0;
+}
+
+.details-panel .collapsible-section-body {
   display: grid;
   gap: 0.75rem;
 }
@@ -1019,10 +1065,81 @@ label {
   justify-self: start;
 }
 
+.history-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.history-header button {
+  flex: 0 0 auto;
+}
+
+.history-body {
+  min-height: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: var(--space-2);
+}
+
+.history-vcr {
+  display: grid;
+  grid-template-columns: auto auto minmax(4rem, 1fr) auto auto;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.history-vcr button {
+  display: inline-grid;
+  width: 2rem;
+  height: 2rem;
+  place-items: center;
+  padding: 0;
+  border-color: var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: ui-sans-serif, system-ui, sans-serif;
+  line-height: 1;
+}
+
+.history-current-step {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  text-align: center;
+}
+
+.history-position {
+  color: var(--muted);
+  font-size: var(--font-size-xs);
+}
+
+.history-step-list {
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  border: 0;
+  scrollbar-gutter: stable;
+}
+
+.history-step-list legend {
+  margin-bottom: var(--space-2);
+  color: var(--muted);
+  font-size: var(--font-size-xs);
+}
+
 .history-entry {
   display: grid;
-  gap: 0.15rem;
+  gap: var(--space-1);
   min-width: 0;
+}
+
+.history-entry label {
+  color: var(--ink);
+  cursor: pointer;
 }
 
 .history-summary {
@@ -1030,25 +1147,45 @@ label {
   overflow-wrap: anywhere;
 }
 
-.messages,
-.history {
-  padding-left: 1.2rem;
-  margin: 0 0 1rem;
+.messages {
+  padding-left: calc(var(--space-4) + var(--space-1));
+  margin: 0 0 var(--space-4);
   color: var(--muted);
 }
 
-.history li {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  margin-bottom: 0.35rem;
+.history {
+  display: grid;
+  gap: var(--space-1);
+  padding: 0;
+  margin: 0;
+  color: var(--muted);
+  list-style: none;
 }
 
-.history button {
-  padding: 0.25rem 0.45rem;
-  background: #fffdf8;
-  color: var(--ink);
-  border-color: var(--line);
+.history li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-radius: var(--radius-md);
+}
+
+.history li.is-viewed {
+  background: var(--surface-subtle);
+}
+
+.history input[type="radio"] {
+  width: auto;
+  margin: var(--space-1) 0 0;
+  accent-color: var(--accent);
+}
+
+.history-parent-link {
+  justify-self: start;
+  color: var(--accent);
+  font-size: var(--font-size-xs);
+  font-weight: 700;
 }
 
 .modal-backdrop {
@@ -1191,23 +1328,106 @@ label {
   color: var(--ink);
 }
 
+.games-page .topbar-actions {
+  flex-wrap: wrap;
+}
+
+.games-shell {
+  padding: var(--space-4);
+}
+
+.games-panel {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.games-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-4);
+}
+
+.games-panel-header h2 {
+  margin-bottom: var(--space-1);
+}
+
+.games-panel-header p,
+.games-state span {
+  color: var(--muted);
+}
+
+.games-count {
+  flex: 0 0 auto;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: var(--font-size-xs);
+  font-weight: 700;
+}
+
+.games-state {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-2);
+  padding: calc(var(--space-4) * 2);
+  border-top: 1px solid var(--line);
+}
+
+.games-error strong {
+  color: var(--red);
+}
+
+.games-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border-top: 1px solid var(--line);
+}
+
+.games-table-wrap:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: calc(-1 * var(--space-1));
+}
+
 .games-table {
   width: 100%;
+  min-width: max-content;
   border-collapse: collapse;
   font-size: 0.9rem;
 }
 
 .games-table th,
 .games-table td {
-  padding: 0.6rem 0.45rem;
+  padding: var(--space-3) var(--space-2);
   border-bottom: 1px solid var(--line);
   text-align: left;
   vertical-align: middle;
+  white-space: nowrap;
 }
 
 .games-table th {
+  padding: 0;
+  background: var(--surface-subtle);
   color: var(--muted);
   font-weight: 700;
+}
+
+.games-table th:first-child,
+.games-table th:last-child {
+  padding: var(--space-3) var(--space-2);
+}
+
+.games-table tbody tr:hover,
+.games-table tbody tr:focus-within {
+  background: var(--paper);
+}
+
+.games-table tbody tr:last-child td {
+  border-bottom: 0;
 }
 
 .games-table th:last-child,
@@ -1215,8 +1435,82 @@ label {
   text-align: right;
 }
 
-.games-table button {
-  padding: 0.35rem 0.55rem;
+.games-sort-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-3) var(--space-2);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.games-sort-button:hover {
+  background: var(--paper);
+}
+
+.games-sort-indicator {
+  min-width: 1em;
+  color: var(--accent);
+  text-align: center;
+}
+
+.game-status {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  font-size: var(--font-size-xs);
+  font-weight: 700;
+  letter-spacing: var(--tracking-wide);
+  text-transform: uppercase;
+}
+
+.game-status.is-active {
+  border-color: var(--blue);
+  color: var(--blue);
+}
+
+.game-status.is-complete {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.game-lineage {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding-inline-start: calc(var(--tree-depth) * var(--space-4));
+}
+
+.game-lineage > div {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.game-lineage-branch {
+  color: var(--muted);
+}
+
+.game-lineage-id {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.game-lineage small {
+  color: var(--muted);
+  font-size: var(--font-size-xs);
+}
+
+.games-load-link {
+  padding: var(--space-2) var(--space-3);
 }
 
 .battlemap-modal {
@@ -1586,6 +1880,16 @@ label {
     flex-direction: column;
   }
 
+  .games-shell {
+    padding: var(--space-3);
+  }
+
+  .games-panel-header {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+
   .setup-modal .setup-grid {
     grid-template-columns: 1fr;
   }
@@ -1598,5 +1902,20 @@ label {
   .setup-units button,
   .setup-unit-add button {
     grid-column: 1 / -1;
+  }
+
+  .setup-body {
+    height: auto;
+    overflow: visible;
+  }
+
+  .history-panel.is-expanded {
+    min-height: 0;
+    flex: 0 0 auto;
+  }
+
+  .history-step-list {
+    max-height: none;
+    overflow: visible;
   }
 }

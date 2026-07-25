@@ -149,6 +149,31 @@ func TestPreviewRequiresCurrentStateVersion(t *testing.T) {
 	})
 }
 
+func TestPreviewRejectsForkDecisionExplicitly(t *testing.T) {
+	st, engine, g := previewTestGame(t)
+	defer st.Close()
+	g.PendingForkRequest = &game.PendingForkRequest{RequesterPlayerID: 1, ResponderPlayerID: 2, Step: 0}
+	g.PendingChoice = &game.PendingChoice{
+		Kind:     "fork",
+		PlayerID: 2,
+		Prompt:   "Accept fork?",
+		Options:  []game.ChoiceOption{{ID: game.ChoiceAccept, Label: "Accept fork"}},
+	}
+	if err := st.SaveGame(g); err != nil {
+		t.Fatal(err)
+	}
+	body := previewJSON(t, game.ActionRequest{
+		ExpectedStateVersion: g.StateVersion,
+		PlayerID:             2,
+		Type:                 game.ActionResolveChoice,
+		Choice:               game.ChoiceAccept,
+	})
+	response := previewResponse(t, rawRequest(New(st, engine).Routes(), http.MethodPost, "/api/games/"+g.ID+"/preview", body), http.StatusBadRequest)
+	if response.OK || len(response.Errors) != 1 || response.Errors[0] != "fork decisions cannot be previewed; submit the advertised choice to the actions endpoint" {
+		t.Fatalf("fork preview response = %#v", response)
+	}
+}
+
 func TestOpenAPIRoute(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "test.sqlite"))
 	if err != nil {
@@ -168,6 +193,7 @@ func TestOpenAPIRoute(t *testing.T) {
 	}
 	body := res.Body.String()
 	if !strings.Contains(body, "openapi:") || !strings.Contains(body, "/api/games/{id}/preview:") ||
+		!strings.Contains(body, "/api/games/{id}/fork-origin:") ||
 		!strings.Contains(body, "/api/games/join:") || !strings.Contains(body, "/api/games/session:") || !strings.Contains(body, "PlayerBearer:") ||
 		!strings.Contains(body, "AdminBearer:") || !strings.Contains(body, "/api/catalog/units:") || !strings.Contains(body, "/api/catalog/filters:") ||
 		!strings.Contains(body, "/api/armies:") || !strings.Contains(body, "/api/battlemaps:") ||
@@ -182,6 +208,27 @@ func TestOpenAPIRoute(t *testing.T) {
 	} {
 		if !strings.Contains(body, mixedSetupRequirement) {
 			t.Fatalf("OpenAPI setup schema is missing independent player source %q", mixedSetupRequirement)
+		}
+	}
+	for _, contractRequirement := range []string{
+		"required: [id, forkStep, round, phase, activePlayer]",
+		"parentGameId:",
+		"pendingForkRequest:",
+		"required: [expectedStateVersion, playerId, step]",
+		"required: [expectedStateVersion, playerId, type]",
+		"Fork choice accepted and the child game returned.",
+		"API URL of the accepted child game.",
+		"Fork confirmation choices are not previewable",
+		"Complete when the game phase is complete, including completed draws.",
+		"Winning player, or 0 for an active game or completed draw.",
+		"Numeric steps are branch-local",
+		"may exceed `currentStep`",
+		"full history in `game.actionHistory`",
+		"Current-step responses omit",
+		"declining preserves the source game's pre-request active player, activation, and phase.",
+	} {
+		if !strings.Contains(body, contractRequirement) {
+			t.Fatalf("OpenAPI contract is missing %q", contractRequirement)
 		}
 	}
 }

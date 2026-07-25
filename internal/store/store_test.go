@@ -181,6 +181,9 @@ func TestOpenMigratesRosterAndRaceColumnsWithoutReplacingExistingRows(t *testing
 	if _, err := db.Exec(`alter table game_player_access drop column redemption_key_hash`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(`alter table game_player_access drop column selected_game_id`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Exec(`
 insert into catalog_units(
   id, unit_name, nation, a, m, f, s, d, cd, h, pts, base, base_width_mm, base_depth_mm,
@@ -206,6 +209,7 @@ insert into catalog_units(
 	}{
 		{"catalog_units", "race"},
 		{"game_player_access", "redemption_key_hash"},
+		{"game_player_access", "selected_game_id"},
 		{"army_template_units", "attached_to_unit_id"},
 		{"army_units", "attached_to_unit_id"},
 	} {

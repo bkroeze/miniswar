@@ -62,8 +62,8 @@ func TestSaveMutationRejectsStaleStateVersionAtomically(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(snapshots) != 1 || snapshots[0].Index != 0 {
-		t.Fatalf("conflicted transaction changed snapshots: %#v", snapshots)
+	if len(snapshots) != 2 || snapshots[0].Index != 0 || snapshots[1].Index != 1 {
+		t.Fatalf("conflicted transaction changed normalized steps: %#v", snapshots)
 	}
 }
 

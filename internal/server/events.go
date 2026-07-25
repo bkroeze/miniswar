@@ -31,6 +31,8 @@ type gameEventData struct {
 
 type gameEventGame struct {
 	ID           string `json:"id"`
+	ParentGameID string `json:"parentGameId,omitempty"`
+	ForkStep     int    `json:"forkStep"`
 	Round        int    `json:"round"`
 	Phase        string `json:"phase"`
 	ActivePlayer int    `json:"activePlayer"`
@@ -62,10 +64,15 @@ func (h *gameEventHub) subscribe(gameID string) (<-chan gameEvent, func()) {
 		once.Do(func() {
 			h.mu.Lock()
 			defer h.mu.Unlock()
-			gameSubscribers := h.subscribers[gameID]
-			delete(gameSubscribers, updates)
-			if len(gameSubscribers) == 0 {
-				delete(h.subscribers, gameID)
+			for subscribedGameID, gameSubscribers := range h.subscribers {
+				if _, exists := gameSubscribers[updates]; !exists {
+					continue
+				}
+				delete(gameSubscribers, updates)
+				if len(gameSubscribers) == 0 {
+					delete(h.subscribers, subscribedGameID)
+				}
+				break
 			}
 		})
 	}
@@ -75,7 +82,17 @@ func (h *gameEventHub) subscribe(gameID string) (<-chan gameEvent, func()) {
 func (h *gameEventHub) publish(gameID string, event gameEvent) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.publishLocked(gameID, event)
+}
 
+func (h *gameEventHub) publishFork(sourceID, targetID string, event gameEvent) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.publishLocked(sourceID, event)
+	h.publishLocked(targetID, event)
+}
+
+func (h *gameEventHub) publishLocked(gameID string, event gameEvent) {
 	for updates := range h.subscribers[gameID] {
 		select {
 		case updates <- event:
@@ -105,6 +122,17 @@ func (s *Server) publishGame(g *game.Game) {
 		return
 	}
 	s.events.publish(g.ID, event)
+}
+
+func (s *Server) publishFork(sourceID string, fork *game.Game, messages []string) {
+	if s.events == nil || fork == nil {
+		return
+	}
+	event, err := eventForGameMessages(fork, messages)
+	if err != nil {
+		return
+	}
+	s.events.publishFork(sourceID, fork.ID, event)
 }
 
 func (s *Server) gameEvents(w http.ResponseWriter, r *http.Request) {
@@ -176,17 +204,26 @@ func (s *Server) gameEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 func eventForGame(g *game.Game) (gameEvent, error) {
+	return eventForGameMessages(g, nil)
+}
+
+func eventForGameMessages(g *game.Game, messages []string) (gameEvent, error) {
+	if messages == nil {
+		messages = []string{}
+	}
 	data, err := json.Marshal(gameEventData{
 		OK:           true,
 		StateVersion: g.StateVersion,
 		Game: gameEventGame{
 			ID:           g.ID,
+			ParentGameID: g.ParentGameID,
+			ForkStep:     g.ForkStep,
 			Round:        g.Round,
 			Phase:        g.Phase,
 			ActivePlayer: g.ActivePlayer,
 		},
 		Decision: game.AgentDecisionForGame(g),
-		Messages: []string{},
+		Messages: messages,
 	})
 	if err != nil {
 		return gameEvent{}, err

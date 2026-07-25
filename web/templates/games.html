@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Saved Games - Miniswar</title>
+  <link rel="stylesheet" href="/static/app.css?v={{.AssetVersion}}">
+  <script defer src="/static/app.js?v={{.AssetVersion}}"></script>
+  <script defer src="/static/alpine.min.js"></script>
+</head>
+<body class="games-page" x-data="miniswar" x-init="initGamesPage()">
+  <header class="topbar">
+    <div>
+      <h1>Saved Games</h1>
+      <p>Resume a game from its latest saved step.</p>
+    </div>
+    <nav class="topbar-actions" aria-label="Primary navigation">
+      <a class="button-link" href="/">Game</a>
+      <a class="button-link" href="/armies">Armies</a>
+      <a class="button-link" href="/battlemaps">Battlemaps</a>
+    </nav>
+  </header>
+
+  <main class="games-shell" aria-labelledby="saved-games-title">
+    <section class="games-panel">
+      <div class="games-panel-header">
+        <div>
+          <h2 id="saved-games-title">Saved games</h2>
+          <p>Sort roots and siblings by any column while each fork stays beneath its parent.</p>
+        </div>
+        <span class="games-count" x-show="!savedGamesLoading && !savedGamesError" x-text="`${savedGames.length} ${savedGames.length === 1 ? 'game' : 'games'}`"></span>
+      </div>
+
+      <div class="games-state" x-show="savedGamesLoading" role="status" aria-live="polite" x-cloak>
+        <strong>Loading saved games…</strong>
+        <span>Retrieving the latest game summaries.</span>
+      </div>
+
+      <div class="games-state games-error" x-show="!savedGamesLoading && savedGamesError" role="alert" x-cloak>
+        <strong>Saved games could not be loaded.</strong>
+        <span x-text="savedGamesError"></span>
+        <button type="button" @click="initGamesPage()">Try again</button>
+      </div>
+
+      <div class="games-state" x-show="!savedGamesLoading && !savedGamesError && savedGames.length === 0" x-cloak>
+        <strong>No saved games yet.</strong>
+        <span>Start a new game to create the first entry in this list.</span>
+        <a class="button-link" href="/">Start a game</a>
+      </div>
+
+      <div class="games-table-wrap" x-show="!savedGamesLoading && !savedGamesError && savedGames.length > 0" x-cloak tabindex="0" role="region" aria-label="Saved games table. Scroll horizontally to view all columns on narrow screens.">
+        <table class="games-table">
+          <thead>
+            <tr>
+              <th scope="col">Game lineage</th>
+              <th scope="col" :aria-sort="gamesSortAria('createdAt')">
+                <button class="games-sort-button" type="button" @click="sortSavedGames('createdAt')" :aria-label="gamesSortLabel('createdAt', 'Creation Date')">
+                  <span>Creation Date</span>
+                  <span class="games-sort-indicator" aria-hidden="true" x-text="gamesSortIndicator('createdAt')"></span>
+                </button>
+              </th>
+              <th scope="col" :aria-sort="gamesSortAria('status')">
+                <button class="games-sort-button" type="button" @click="sortSavedGames('status')" :aria-label="gamesSortLabel('status', 'Status')">
+                  <span>Status</span>
+                  <span class="games-sort-indicator" aria-hidden="true" x-text="gamesSortIndicator('status')"></span>
+                </button>
+              </th>
+              <th scope="col" :aria-sort="gamesSortAria('winnerPlayerId')">
+                <button class="games-sort-button" type="button" @click="sortSavedGames('winnerPlayerId')" :aria-label="gamesSortLabel('winnerPlayerId', 'Winner')">
+                  <span>Winner</span>
+                  <span class="games-sort-indicator" aria-hidden="true" x-text="gamesSortIndicator('winnerPlayerId')"></span>
+                </button>
+              </th>
+              <th scope="col" :aria-sort="gamesSortAria('actionCount')">
+                <button class="games-sort-button" type="button" @click="sortSavedGames('actionCount')" :aria-label="gamesSortLabel('actionCount', 'Steps played')">
+                  <span>Steps played</span>
+                  <span class="games-sort-indicator" aria-hidden="true" x-text="gamesSortIndicator('actionCount')"></span>
+                </button>
+              </th>
+              <th scope="col" :aria-sort="gamesSortAria('player1Race')">
+                <button class="games-sort-button" type="button" @click="sortSavedGames('player1Race')" :aria-label="gamesSortLabel('player1Race', 'P1 Race')">
+                  <span>P1 Race</span>
+                  <span class="games-sort-indicator" aria-hidden="true" x-text="gamesSortIndicator('player1Race')"></span>
+                </button>
+              </th>
+              <th scope="col" :aria-sort="gamesSortAria('player1Points')">
+                <button class="games-sort-button" type="button" @click="sortSavedGames('player1Points')" :aria-label="gamesSortLabel('player1Points', 'P1 Points')">
+                  <span>P1 Points</span>
+                  <span class="games-sort-indicator" aria-hidden="true" x-text="gamesSortIndicator('player1Points')"></span>
+                </button>
+              </th>
+              <th scope="col" :aria-sort="gamesSortAria('player2Race')">
+                <button class="games-sort-button" type="button" @click="sortSavedGames('player2Race')" :aria-label="gamesSortLabel('player2Race', 'P2 Race')">
+                  <span>P2 Race</span>
+                  <span class="games-sort-indicator" aria-hidden="true" x-text="gamesSortIndicator('player2Race')"></span>
+                </button>
+              </th>
+              <th scope="col" :aria-sort="gamesSortAria('player2Points')">
+                <button class="games-sort-button" type="button" @click="sortSavedGames('player2Points')" :aria-label="gamesSortLabel('player2Points', 'P2 Points')">
+                  <span>P2 Points</span>
+                  <span class="games-sort-indicator" aria-hidden="true" x-text="gamesSortIndicator('player2Points')"></span>
+                </button>
+              </th>
+              <th scope="col">Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            <template x-for="saved in sortedSavedGames()" :key="saved.id">
+              <tr>
+                <td>
+                  <div class="game-lineage" :style="`--tree-depth: ${saved.treeDepth || 0}`">
+                    <span class="game-lineage-branch" x-show="saved.treeDepth > 0" aria-hidden="true">↳</span>
+                    <div>
+                      <a class="game-lineage-id" :href="savedGameURL(saved)" x-text="saved.id"></a>
+                      <small x-show="saved.parentGameId" x-text="`forked @${saved.forkStep}`"></small>
+                    </div>
+                  </div>
+                </td>
+                <td x-text="formatDate(saved.createdAt)"></td>
+                <td>
+                  <span class="game-status" :class="{ 'is-active': saved.status === 'active', 'is-complete': saved.status === 'complete' }" x-text="savedGameStatusLabel(saved.status)"></span>
+                </td>
+                <td x-text="savedGameWinnerLabel(saved.winnerPlayerId)"></td>
+                <td x-text="saved.actionCount"></td>
+                <td x-text="saved.player1Race"></td>
+                <td x-text="saved.player1Points"></td>
+                <td x-text="saved.player2Race"></td>
+                <td x-text="saved.player2Points"></td>
+                <td><a class="button-link games-load-link" :href="savedGameURL(saved)">Load</a></td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

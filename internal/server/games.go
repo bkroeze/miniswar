@@ -167,15 +167,11 @@ func (s *Server) getGameStep(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, response)
 		return
 	}
-	var state string
-	if g.ParentGameID != "" && step == g.ForkStep {
-		state, err = s.store.ForkOrigin(g.ID)
-	} else if step > currentStep {
+	if step > currentStep {
 		writeErrorMessage(w, http.StatusNotFound, "game step "+strconv.Itoa(step)+" not found")
 		return
-	} else {
-		state, err = s.store.Snapshot(g.ID, step)
 	}
+	state, err := s.store.Snapshot(g.ID, step)
 	if err != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(err, sql.ErrNoRows) {
@@ -199,6 +195,53 @@ func (s *Server) getGameStep(w http.ResponseWriter, r *http.Request) {
 	response.Timeline = g.ActionHistory
 	response.CurrentStep = currentStep
 	response.ViewStep = step
+	response.ReadOnly = true
+	response.AccessRequired = accessRequired
+	writeJSON(w, http.StatusOK, response)
+}
+
+func (s *Server) getForkOrigin(w http.ResponseWriter, r *http.Request) {
+	g, err := s.store.GetGame(r.PathValue("id"))
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, sql.ErrNoRows) {
+			status = http.StatusNotFound
+		}
+		writeError(w, status, err)
+		return
+	}
+	if g.ParentGameID == "" {
+		writeErrorMessage(w, http.StatusNotFound, "fork origin not found")
+		return
+	}
+	accessRequired, err := s.store.GameAccessRequired(g.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	state, err := s.store.ForkOrigin(g.ID)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, sql.ErrNoRows) {
+			status = http.StatusNotFound
+		}
+		writeError(w, status, err)
+		return
+	}
+	origin, err := game.Restore(state)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	origin.ID = g.ID
+	origin.ParentGameID = g.ParentGameID
+	origin.SelectedGameID = g.SelectedGameID
+	origin.ForkStep = g.ForkStep
+	response := gameResponse(origin, nil, nil, nil)
+	response.StateVersion = g.StateVersion
+	response.Timeline = g.ActionHistory
+	response.CurrentStep = len(g.ActionHistory)
+	response.ViewStep = g.ForkStep
 	response.ReadOnly = true
 	response.AccessRequired = accessRequired
 	writeJSON(w, http.StatusOK, response)

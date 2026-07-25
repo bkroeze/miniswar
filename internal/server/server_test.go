@@ -1199,6 +1199,10 @@ func TestForkGameRestoresViewedStepWithoutMutatingSource(t *testing.T) {
 	if childCurrent.Game.ParentGameID != source.ID || childCurrent.Game.ForkStep != 1 || childCurrent.CurrentStep != 1 || childCurrent.ViewStep != 1 || len(childCurrent.Timeline) != 1 {
 		t.Fatalf("child current response = %#v", childCurrent)
 	}
+	originAtTip := decodeAgentResponse(t, rawRequest(handler, http.MethodGet, "/api/games/"+forked.Game.ID+"/fork-origin", ""), http.StatusOK)
+	if !originAtTip.ReadOnly || originAtTip.ViewStep != childCurrent.ViewStep {
+		t.Fatalf("fork origin at branch tip = %#v", originAtTip)
+	}
 	listed := decodeAgentResponse(t, rawRequest(handler, http.MethodGet, "/api/games", ""), http.StatusOK)
 	var childSummary *game.GameSummary
 	for index := range listed.Games {
@@ -1223,9 +1227,17 @@ func TestForkGameRestoresViewedStepWithoutMutatingSource(t *testing.T) {
 	if deepRewind.CurrentStep != 0 {
 		t.Fatalf("child rewind current step = %d, want 0", deepRewind.CurrentStep)
 	}
-	origin := decodeAgentResponse(t, rawRequest(handler, http.MethodGet, "/api/games/"+forked.Game.ID+"/steps/1", ""), http.StatusOK)
+	numericOrigin := rawRequest(handler, http.MethodGet, "/api/games/"+forked.Game.ID+"/steps/1", "")
+	if numericOrigin.Code != http.StatusNotFound {
+		t.Fatalf("rewound child numeric step = %d, want 404", numericOrigin.Code)
+	}
+	origin := decodeAgentResponse(t, rawRequest(handler, http.MethodGet, "/api/games/"+forked.Game.ID+"/fork-origin", ""), http.StatusOK)
 	if origin.Game.ID != forked.Game.ID || origin.Game.ParentGameID != source.ID || origin.ViewStep != 1 || origin.CurrentStep != 0 || !origin.ReadOnly {
 		t.Fatalf("immutable fork origin = %#v", origin)
+	}
+	originPage := rawRequest(handler, http.MethodGet, "/games/"+forked.Game.ID+"/fork-origin", "")
+	if originPage.Code != http.StatusOK || !strings.Contains(originPage.Body.String(), "Miniswar") {
+		t.Fatalf("fork origin page = %d: %s", originPage.Code, originPage.Body.String())
 	}
 }
 

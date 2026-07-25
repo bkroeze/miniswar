@@ -170,7 +170,7 @@
           <p x-text="pendingChoice() ? [actionLabel(pendingChoice().kind), `player ${pendingChoice().playerId}`, pendingChoice().unitId].filter(Boolean).join(' · ') : ''"></p>
           <div class="choice-grid">
             <template x-for="option in pendingChoice()?.options || []" :key="option.id">
-              <button type="button" @click="resolveChoice(option)" :disabled="isReadOnlyGame()" :aria-label="`${option.label}${pendingChoiceOptionMeta(option) ? `: ${pendingChoiceOptionMeta(option)}` : ''}`">
+              <button type="button" @click="resolveChoice(option)" :disabled="historyStepLoading || isReadOnlyGame()" :aria-label="`${option.label}${pendingChoiceOptionMeta(option) ? `: ${pendingChoiceOptionMeta(option)}` : ''}`">
                 <span x-text="option.label"></span>
                 <small x-show="pendingChoiceOptionMeta(option)" x-text="pendingChoiceOptionMeta(option)"></small>
               </button>
@@ -182,7 +182,7 @@
           <p x-text="pendingCombatChoice() ? `${pendingCombatChoice().winningUnitId} won against ${pendingCombatChoice().losingUnitId}` : ''"></p>
           <div class="choice-grid">
             <template x-for="choice in pendingCombatChoice()?.choices || []" :key="choice">
-              <button type="button" @click="resolveCombatChoice(choice)" :disabled="isReadOnlyGame()" x-text="combatChoiceLabel(choice)"></button>
+              <button type="button" @click="resolveCombatChoice(choice)" :disabled="historyStepLoading || isReadOnlyGame()" x-text="combatChoiceLabel(choice)"></button>
             </template>
           </div>
         </section>
@@ -307,7 +307,7 @@
       <div class="gameplay-banner" x-show="game && (isReadOnlyGame() || !isSetupPhase() || !canControlCurrentTurn())" x-text="gameplayBanner()" aria-live="polite"></div>
       <div class="placement-hud" x-show="isSetupPhase() && canControlCurrentTurn()">
         <span x-text="selectedUnitLabel()"></span>
-        <button type="button" x-show="canControlCurrentTurn()" @click="confirmPlacement()" :disabled="isReadOnlyGame() || hasPendingChoice() || !placementPreview">Confirm</button>
+        <button type="button" x-show="canControlCurrentTurn()" @click="confirmPlacement()" :disabled="historyStepLoading || isReadOnlyGame() || hasPendingChoice() || !placementPreview">Confirm</button>
         <span class="placement-message" x-text="messages[0] || ''"></span>
       </div>
       <div class="arena-toolbar">

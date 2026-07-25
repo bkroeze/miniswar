@@ -193,6 +193,7 @@ func TestOpenAPIRoute(t *testing.T) {
 	}
 	body := res.Body.String()
 	if !strings.Contains(body, "openapi:") || !strings.Contains(body, "/api/games/{id}/preview:") ||
+		!strings.Contains(body, "/api/games/{id}/fork-origin:") ||
 		!strings.Contains(body, "/api/games/join:") || !strings.Contains(body, "/api/games/session:") || !strings.Contains(body, "PlayerBearer:") ||
 		!strings.Contains(body, "AdminBearer:") || !strings.Contains(body, "/api/catalog/units:") || !strings.Contains(body, "/api/catalog/filters:") ||
 		!strings.Contains(body, "/api/armies:") || !strings.Contains(body, "/api/battlemaps:") ||
@@ -220,6 +221,8 @@ func TestOpenAPIRoute(t *testing.T) {
 		"Fork confirmation choices are not previewable",
 		"Complete when the game phase is complete, including completed draws.",
 		"Winning player, or 0 for an active game or completed draw.",
+		"Numeric steps are branch-local",
+		"may exceed `currentStep`",
 	} {
 		if !strings.Contains(body, contractRequirement) {
 			t.Fatalf("OpenAPI contract is missing %q", contractRequirement)

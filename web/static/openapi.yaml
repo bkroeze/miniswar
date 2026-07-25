@@ -280,9 +280,11 @@ paths:
       description: |
         Returns the displayed state after exactly `step` actions while `timeline`,
         `currentStep`, and `stateVersion` continue to describe the source game's latest
-        durable state. Earlier responses and current accepted-source responses set
-        `readOnly: true`; their options MUST NOT be submitted as gameplay mutations, but
-        clients may fork with the latest version.
+        durable state. Numeric steps are branch-local and never resolve to an ancestor's
+        immutable fork origin. Earlier responses and current accepted-source responses set
+        `readOnly: true`; their options MUST NOT be submitted as gameplay mutations.
+        Historical steps may be forked with the latest version only while the source has
+        no selected child. Accepted-source histories are inspection-only.
         Step navigation does not require closing the source game's SSE subscription.
       responses:
         '200':
@@ -293,6 +295,30 @@ paths:
                 $ref: '#/components/schemas/GameStateResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/games/{id}/fork-origin:
+    parameters:
+      - $ref: '#/components/parameters/GameId'
+    get:
+      tags: [Games]
+      operationId: getForkOrigin
+      summary: Get a descendant game's immutable fork origin
+      description: |
+        Returns the immutable ancestor state from which this descendant was created.
+        This inspection-only resource is distinct from the descendant's numeric step
+        history and remains available when either branch is rewound or replayed.
+        `viewStep` identifies the original parent step and may exceed `currentStep` when
+        the descendant has been rewound below its origin.
+      responses:
+        '200':
+          description: Immutable fork-origin state with the descendant's authoritative metadata.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameStateResponse'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -1148,7 +1174,7 @@ components:
         viewStep:
           type: integer
           minimum: 0
-          description: Step represented by `game`; zero is initial and N is after N actions.
+          description: Step represented by `game`; zero is initial and N is after N actions. On a fork-origin response this is the original parent step and may exceed `currentStep`.
         action:
           $ref: '#/components/schemas/ActionRecord'
         roll:

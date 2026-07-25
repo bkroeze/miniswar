@@ -601,7 +601,7 @@ func TestBrowserHistoryPansAndForksExplicitly(t *testing.T) {
 		}
 	}
 	followFork := appMethodSource(t, appJS, "async followForkFromEvents(sourceGameId, childGameId, generation, notification)")
-	for _, requirement := range []string{"this.preserveStepURL", "this.followSelectedGame(response)", "response.game.id"} {
+	for _, requirement := range []string{"this.preserveStepURL", "this.refreshGameFromEvents(sourceGameId, generation)", "this.followSelectedGame(response)", "response.game.id"} {
 		if !strings.Contains(followFork, requirement) {
 			t.Errorf("fork handoff is missing %q; source:\n%s", requirement, followFork)
 		}
@@ -647,8 +647,22 @@ func TestBrowserHistoryPansAndForksExplicitly(t *testing.T) {
 		t.Errorf("active game URLs must be resumable without a step suffix; source:\n%s", gameURL)
 	}
 	parentURL := appMethodSource(t, appJS, "parentGameURL()")
-	if !strings.Contains(parentURL, "encodeURIComponent(this.game.id)") {
+	if !strings.Contains(parentURL, "encodeURIComponent(this.game.id)") || !strings.Contains(parentURL, "/fork-origin") {
 		t.Errorf("fork-origin links must remain on the immutable child branch; source:\n%s", parentURL)
+	}
+	routeReference := appMethodSource(t, appJS, "gameRouteReference()")
+	if !strings.Contains(routeReference, "/fork-origin") || !strings.Contains(routeReference, "origin: Boolean") {
+		t.Errorf("fork-origin routes must remain distinct from numeric history; source:\n%s", routeReference)
+	}
+	rejectReadOnly := appMethodSource(t, appJS, "rejectReadOnlyAction()")
+	if !strings.Contains(rejectReadOnly, "this.historyStepLoading") {
+		t.Errorf("history navigation must lock mutations; source:\n%s", rejectReadOnly)
+	}
+	reconcileMutation := appMethodSource(t, appJS, "async installMutationResponse(response, navigationContext, options = {})")
+	for _, requirement := range []string{"!response.ok && this.preserveStepURL", "this.applyTimelineFromResponse(response)", "this.applyAuthoritativeHistoryMetadata(response)"} {
+		if !strings.Contains(reconcileMutation, requirement) {
+			t.Errorf("pinned conflict reconciliation is missing %q; source:\n%s", requirement, reconcileMutation)
+		}
 	}
 }
 
@@ -686,6 +700,9 @@ func TestHistoryVCRAndSidebarDisclosuresAreWired(t *testing.T) {
 		if !strings.Contains(indexHTML, requirement) {
 			t.Errorf("history VCR controls are missing %q", requirement)
 		}
+	}
+	if !strings.Contains(indexHTML, `:disabled="historyStepLoading || isReadOnlyGame()"`) {
+		t.Error("pending decisions must be disabled while history navigation is loading")
 	}
 }
 

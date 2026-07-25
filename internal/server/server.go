@@ -761,7 +761,6 @@ func gameResponse(g *game.Game, action *game.ActionRecord, roll []int, messages 
 		LegalActions:       game.LegalActions(g),
 		LegalActionDetails: game.LegalActionDetails(g),
 		Messages:           messages,
-		Timeline:           g.ActionHistory,
 		CurrentStep:        len(g.ActionHistory),
 		ViewStep:           len(g.ActionHistory),
 	}

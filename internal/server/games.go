@@ -503,13 +503,6 @@ func (s *Server) resolveForkChoice(w http.ResponseWriter, source *game.Game, req
 	source.ActionHistory = append(source.ActionHistory, rec)
 	source.StateVersion++
 	if !accepted {
-		source.ActivePlayer = pending.RequesterPlayerID
-		if source.CurrentActivation != nil && source.CurrentActivation.PlayerID != pending.RequesterPlayerID {
-			source.CurrentActivation = nil
-			if source.Phase != "setup" && source.Phase != "complete" {
-				source.Phase = "awaiting_activation"
-			}
-		}
 		if err := s.persistMutation(source, rec.Index, before, req.ExpectedStateVersion); err != nil {
 			s.writeMutationError(w, source.ID, err)
 			return

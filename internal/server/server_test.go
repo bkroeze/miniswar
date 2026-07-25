@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -1162,7 +1163,7 @@ func TestForkGameRestoresViewedStepWithoutMutatingSource(t *testing.T) {
 	if forked.StateVersion != source.StateVersion+2 || forked.Game.StateVersion != source.StateVersion+2 {
 		t.Fatalf("fork versions = response %d game %d, want %d", forked.StateVersion, forked.Game.StateVersion, source.StateVersion+2)
 	}
-	if forked.CurrentStep != 1 || forked.ViewStep != 1 || len(forked.Timeline) != 1 || len(forked.Game.ActionHistory) != 1 {
+	if forked.CurrentStep != 1 || forked.ViewStep != 1 || len(forked.Timeline) != 0 || len(forked.Game.ActionHistory) != 1 {
 		t.Fatalf("fork history coordinates = current %d view %d timeline %d game %d", forked.CurrentStep, forked.ViewStep, len(forked.Timeline), len(forked.Game.ActionHistory))
 	}
 	if len(forked.Messages) != 1 || !strings.Contains(forked.Messages[0], source.ID) {
@@ -1196,7 +1197,7 @@ func TestForkGameRestoresViewedStepWithoutMutatingSource(t *testing.T) {
 		t.Fatalf("selected source history = readOnly %v selected %q", sourceHistory.ReadOnly, sourceHistory.Game.SelectedGameID)
 	}
 	childCurrent := getAgentState(t, handler, forked.Game.ID)
-	if childCurrent.Game.ParentGameID != source.ID || childCurrent.Game.ForkStep != 1 || childCurrent.CurrentStep != 1 || childCurrent.ViewStep != 1 || len(childCurrent.Timeline) != 1 {
+	if childCurrent.Game.ParentGameID != source.ID || childCurrent.Game.ForkStep != 1 || childCurrent.CurrentStep != 1 || childCurrent.ViewStep != 1 || len(childCurrent.Timeline) != 0 {
 		t.Fatalf("child current response = %#v", childCurrent)
 	}
 	originAtTip := decodeAgentResponse(t, rawRequest(handler, http.MethodGet, "/api/games/"+forked.Game.ID+"/fork-origin", ""), http.StatusOK)
@@ -1262,7 +1263,7 @@ func TestDocumentedErrorResponseOmitsGameCoordinates(t *testing.T) {
 	}
 }
 
-func TestDeclinedForkReturnsControlToRequester(t *testing.T) {
+func TestDeclinedForkPreservesActiveTurn(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "declined-fork.sqlite"))
 	if err != nil {
 		t.Fatal(err)
@@ -1270,12 +1271,27 @@ func TestDeclinedForkReturnsControlToRequester(t *testing.T) {
 	defer st.Close()
 	handler := New(st, game.NewEngine(1)).Routes()
 	created := decodeAgentResponse(t, rawRequest(handler, http.MethodPost, "/api/games", `{"battlemapId":"old_road","player1":{"baseWidthMm":25,"baseDepthMm":25,"count":1},"player2":{"baseWidthMm":25,"baseDepthMm":25,"count":1}}`), http.StatusCreated)
-	requestBody := fmt.Sprintf(`{"expectedStateVersion":%d,"playerId":2,"step":0}`, created.StateVersion)
+	current := created
+	for range 2 {
+		unit := firstUnplacedUnitForPlayer(current.Game, current.Game.ActivePlayer)
+		x, y := placementPoint(unit.PlayerID)
+		body := fmt.Sprintf(`{"expectedStateVersion":%d,"playerId":%d,"unitId":%q,"x":%d,"y":%d}`, current.StateVersion, unit.PlayerID, unit.ID, x, y)
+		current = decodeAgentResponse(t, rawRequest(handler, http.MethodPost, "/api/games/"+current.Game.ID+"/placements", body), http.StatusOK)
+	}
+	activePlayer := current.Game.ActivePlayer
+	activeUnit := current.Game.Units[activePlayer-1]
+	activationBody := fmt.Sprintf(`{"expectedStateVersion":%d,"playerId":%d,"unitId":%q}`, current.StateVersion, activePlayer, activeUnit.ID)
+	active := decodeAgentResponse(t, rawRequest(handler, http.MethodPost, "/api/games/"+current.Game.ID+"/activate", activationBody), http.StatusOK)
+	requesterPlayerID := 3 - activePlayer
+	requestBody := fmt.Sprintf(`{"expectedStateVersion":%d,"playerId":%d,"step":0}`, active.StateVersion, requesterPlayerID)
 	requested := decodeAgentResponse(t, rawRequest(handler, http.MethodPost, "/api/games/"+created.Game.ID+"/fork", requestBody), http.StatusAccepted)
-	decisionBody := fmt.Sprintf(`{"expectedStateVersion":%d,"playerId":1,"type":"resolve_choice","choice":"decline"}`, requested.StateVersion)
+	decisionBody := fmt.Sprintf(`{"expectedStateVersion":%d,"playerId":%d,"type":"resolve_choice","choice":"decline"}`, requested.StateVersion, activePlayer)
 	declined := decodeAgentResponse(t, rawRequest(handler, http.MethodPost, "/api/games/"+created.Game.ID+"/actions", decisionBody), http.StatusOK)
-	if declined.Game.ID != created.Game.ID || declined.Game.ActivePlayer != 2 || declined.Game.PendingChoice != nil || declined.Game.PendingForkRequest != nil {
+	if declined.Game.ID != created.Game.ID || declined.Game.ActivePlayer != activePlayer || declined.Game.PendingChoice != nil || declined.Game.PendingForkRequest != nil {
 		t.Fatalf("declined fork state = %#v", declined.Game)
+	}
+	if declined.Game.Phase != active.Game.Phase || !reflect.DeepEqual(declined.Game.CurrentActivation, active.Game.CurrentActivation) {
+		t.Fatalf("declined fork changed active turn from phase %q activation %#v to phase %q activation %#v", active.Game.Phase, active.Game.CurrentActivation, declined.Game.Phase, declined.Game.CurrentActivation)
 	}
 }
 

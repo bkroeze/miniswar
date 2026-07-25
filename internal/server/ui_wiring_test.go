@@ -511,7 +511,7 @@ func TestLiveGameSSELifecycle(t *testing.T) {
 		}
 	}
 	followFork := appMethodSource(t, appJS, "async followForkFromEvents(sourceGameId, childGameId, generation, notification)")
-	for _, requirement := range []string{"allowGameChange: true", "this.preserveStepURL", "navigationGeneration !== this.navigationGeneration"} {
+	for _, requirement := range []string{"allowGameChange: true", "this.preserveStepURL", "navigationGeneration !== this.navigationGeneration", "await this.refreshGameFromEvents(sourceGameId, generation)"} {
 		if !strings.Contains(followFork, requirement) {
 			t.Errorf("accepted fork event handoff is missing %q; source:\n%s", requirement, followFork)
 		}
@@ -605,6 +605,10 @@ func TestBrowserHistoryPansAndForksExplicitly(t *testing.T) {
 		if !strings.Contains(followFork, requirement) {
 			t.Errorf("fork handoff is missing %q; source:\n%s", requirement, followFork)
 		}
+	}
+	savedGameURL := appMethodSource(t, appJS, "savedGameURL(saved)")
+	if strings.Contains(savedGameURL, "/steps/") || !strings.Contains(savedGameURL, "encodeURIComponent(saved.id)") {
+		t.Errorf("saved-game links must use the canonical resumable route; source:\n%s", savedGameURL)
 	}
 	setGameFromResponse := appMethodSource(t, appJS, "async setGameFromResponse(response, options = {})")
 	for _, requirement := range []string{`hasOwnProperty.call(options, "preserveStepURL")`, "this.preserveStepURL = Boolean(options.preserveStepURL)"} {

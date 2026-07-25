@@ -349,6 +349,21 @@ function createMiniswarApp() {
           if (!(await this.waitForGameEventRetry(100 * 2 ** attempt, generation))) return;
         }
         if (
+          !response &&
+          !this.preserveStepURL &&
+          navigationGeneration === this.navigationGeneration &&
+          generation === this.gameEventGeneration &&
+          this.game?.id === sourceGameId
+        ) {
+          this.gameEventTargetVersion = Math.max(
+            this.gameEventTargetVersion,
+            Number(notification?.stateVersion || 0),
+            this.timelineStateVersion + 1,
+          );
+          await this.refreshGameFromEvents(sourceGameId, generation);
+          return;
+        }
+        if (
           !response ||
           this.preserveStepURL ||
           navigationGeneration !== this.navigationGeneration ||
@@ -958,7 +973,7 @@ function createMiniswarApp() {
     },
 
     savedGameURL(saved) {
-      return `/games/${encodeURIComponent(saved.id)}/steps/${saved.actionCount || 0}`;
+      return `/games/${encodeURIComponent(saved.id)}`;
     },
 
     parentGameURL() {

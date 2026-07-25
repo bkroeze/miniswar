@@ -1164,13 +1164,13 @@ components:
           $ref: '#/components/schemas/Game'
         timeline:
           type: array
-          description: Full latest action history for this game, even when `game` is a historical step.
+          description: Full latest action history when `game` is a historical step or immutable fork origin and differs from `game.actionHistory`; omitted for current-state responses.
           items:
             $ref: '#/components/schemas/ActionRecord'
         currentStep:
           type: integer
           minimum: 0
-          description: Latest available step; equals the number of actions in `timeline`.
+          description: Latest available step; equals the number of actions in `timeline` when present, otherwise `game.actionHistory`.
         viewStep:
           type: integer
           minimum: 0

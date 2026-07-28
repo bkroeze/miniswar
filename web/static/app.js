@@ -49,6 +49,7 @@ function createMiniswarApp() {
     battlemaps: [],
     editorBattlemap: null,
     battlemapJSONBusy: "",
+    battlemapSelectionGeneration: 0,
     selectedTerrainId: "",
     armyDefaultsApplied: false,
     camera: { x: 0, y: 0, width: 760, height: 520 },
@@ -731,7 +732,7 @@ function createMiniswarApp() {
     },
 
     battlemapJSONFilename(response, battlemap) {
-      const disposition = response.headers.get("Content-Disposition") || "";
+      const disposition = response?.headers?.get("Content-Disposition") || "";
       const encodedMatch = disposition.match(/filename\*\s*=\s*(?:UTF-8'')?([^;]+)/i);
       const filenameMatch = disposition.match(/filename\s*=\s*(?:"([^"]+)"|([^;]+))/i);
       let filename = encodedMatch?.[1] || filenameMatch?.[1] || filenameMatch?.[2] || "";
@@ -766,24 +767,21 @@ function createMiniswarApp() {
     },
 
     async saveBattlemapJSON() {
-      if (!this.editorBattlemap?.id || this.battlemapJSONBusy) return false;
+      if (!this.editorBattlemap || this.battlemapJSONBusy) return false;
       const battlemap = this.cloneBattlemap(this.editorBattlemap);
       this.battlemapJSONBusy = "save";
       this.messages = [];
       try {
-        const response = await fetch(`/api/battlemaps/${encodeURIComponent(battlemap.id)}/export`, {
-          headers: { Accept: "application/json" },
-        });
-        if (!response.ok) {
-          const payload = await this.readBattlemapJSONResponse(response);
-          const status = response.status ? ` (HTTP ${response.status})` : "";
-          this.messages = this.battlemapJSONFeedback(payload);
-          if (!this.messages.length) this.messages = [`Could not save ${battlemap.name} as JSON${status}.`];
-          return false;
-        }
-
-        const filename = this.battlemapJSONFilename(response, battlemap);
-        const blob = await response.blob();
+        const portableDocument = {
+          format: "miniswar-battlemap",
+          version: 1,
+          name: battlemap.name,
+          widthMm: battlemap.widthMm,
+          heightMm: battlemap.heightMm,
+          terrains: battlemap.terrains || [],
+        };
+        const filename = this.battlemapJSONFilename(null, battlemap);
+        const blob = new Blob([`${JSON.stringify(portableDocument, null, 2)}\n`], { type: "application/json" });
         const objectURL = URL.createObjectURL(blob);
         const link = document.createElement("a");
         link.href = objectURL;
@@ -820,6 +818,7 @@ function createMiniswarApp() {
       }
 
       const fileLabel = file.name || "selected file";
+      const generation = this.battlemapSelectionGeneration;
       this.battlemapJSONBusy = "load";
       this.messages = [];
       try {
@@ -845,6 +844,7 @@ function createMiniswarApp() {
         }
 
         await this.loadBattlemaps();
+        if (generation !== this.battlemapSelectionGeneration) return false;
         this.selectBattlemapForEdit(payload.battlemap.id);
         if (this.editorBattlemap?.id !== payload.battlemap.id) {
           this.messages = [`Imported ${payload.battlemap.name || fileLabel}, but could not select the new battlemap. Refresh and choose it from Maps.`];
@@ -871,6 +871,7 @@ function createMiniswarApp() {
     selectBattlemapForEdit(id) {
       const battlemap = this.battlemaps.find((candidate) => candidate.id === id);
       if (!battlemap) return;
+      this.battlemapSelectionGeneration += 1;
       this.editorBattlemap = this.cloneBattlemap(battlemap);
       this.editorBattlemap.terrains ||= [];
       this.selectedTerrainId = this.editorBattlemap.terrains[0]?.id || "";
@@ -878,6 +879,7 @@ function createMiniswarApp() {
     },
 
     newBattlemap() {
+      this.battlemapSelectionGeneration += 1;
       this.editorBattlemap = {
         id: "",
         name: "New Battlemap",

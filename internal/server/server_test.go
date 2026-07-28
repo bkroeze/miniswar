@@ -1572,15 +1572,27 @@ func TestBattlemapJSONExportImportRoundTrip(t *testing.T) {
 	badFormat.Format = "not-a-miniswar-battlemap"
 	badVersion := exported
 	badVersion.Version++
-	for _, invalid := range []store.BattlemapFile{badFormat, badVersion} {
-		body, err := json.Marshal(invalid)
-		if err != nil {
-			t.Fatal(err)
-		}
-		res = request(t, srv, http.MethodPost, "/api/battlemaps/import", string(body))
-		if res.Code != http.StatusBadRequest {
-			t.Fatalf("invalid import status %d: %s", res.Code, res.Body.String())
-		}
+	badFormatBody, err := json.Marshal(badFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badVersionBody, err := json.Marshal(badVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"bad format":         string(badFormatBody),
+		"bad version":        string(badVersionBody),
+		"missing dimensions": `{"format":"miniswar-battlemap","version":1,"name":"Bad","terrains":[]}`,
+		"null terrains":      `{"format":"miniswar-battlemap","version":1,"name":"Bad","widthMm":100,"heightMm":100,"terrains":null}`,
+		"missing terrains":   `{"format":"miniswar-battlemap","version":1,"name":"Bad","widthMm":100,"heightMm":100}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			res = request(t, srv, http.MethodPost, "/api/battlemaps/import", body)
+			if res.Code != http.StatusBadRequest {
+				t.Fatalf("invalid import status %d: %s", res.Code, res.Body.String())
+			}
+		})
 	}
 }
 

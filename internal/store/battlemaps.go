@@ -97,6 +97,12 @@ func (s *Store) ImportBattlemap(file BattlemapFile) (game.Battlemap, error) {
 	if file.Version != BattlemapFileVersion {
 		return game.Battlemap{}, invalidBattlemapFile("version must be %d", BattlemapFileVersion)
 	}
+	if file.WidthMM <= 0 || file.HeightMM <= 0 {
+		return game.Battlemap{}, invalidBattlemapFile("battlemap dimensions must be greater than 0")
+	}
+	if file.Terrains == nil {
+		return game.Battlemap{}, invalidBattlemapFile("terrains must be an array")
+	}
 
 	battlemap := game.Battlemap{
 		Name:     file.Name,
@@ -104,7 +110,6 @@ func (s *Store) ImportBattlemap(file BattlemapFile) (game.Battlemap, error) {
 		HeightMM: file.HeightMM,
 		Terrains: file.Terrains,
 	}
-	game.NormalizeBattlemap(&battlemap)
 	if err := game.ValidateBattlemap(battlemap); err != nil {
 		return game.Battlemap{}, invalidBattlemapFile("%v", err)
 	}

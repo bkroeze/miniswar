@@ -97,7 +97,7 @@
         <div class="modal-actions">
           <input id="battlemap-json-file" name="battlemap-json-file" type="file" accept=".json,application/json" x-ref="battlemapJSONFile" @change="loadBattlemapJSON($event)" aria-label="Load battlemap JSON file" :disabled="Boolean(battlemapJSONBusy)" hidden>
           <button id="load-battlemap-json" name="load-battlemap-json" type="button" @click="chooseBattlemapJSONFile()" :disabled="Boolean(battlemapJSONBusy)" x-text="battlemapJSONBusy === 'load' ? 'Loading JSON…' : 'Load JSON'">Load JSON</button>
-          <button id="save-battlemap-json" name="save-battlemap-json" type="button" @click="saveBattlemapJSON()" :disabled="Boolean(battlemapJSONBusy) || !editorBattlemap?.id" x-text="battlemapJSONBusy === 'save' ? 'Saving JSON…' : 'Save JSON'">Save JSON</button>
+          <button id="save-battlemap-json" name="save-battlemap-json" type="button" @click="saveBattlemapJSON()" :disabled="Boolean(battlemapJSONBusy) || !editorBattlemap" x-text="battlemapJSONBusy === 'save' ? 'Saving JSON…' : 'Save JSON'">Save JSON</button>
           <button type="button" @click="deleteEditorBattlemap()" :disabled="!editorBattlemap?.id || editorBattlemap?.isBuiltin">Delete Map</button>
           <button type="button" @click="saveEditorBattlemap()" :disabled="editorBattlemap?.isBuiltin">Save Map</button>
         </div>

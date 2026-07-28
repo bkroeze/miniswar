@@ -153,7 +153,7 @@ func TestBattlemapJSONUIWiring(t *testing.T) {
 		`id="save-battlemap-json"`,
 		`name="save-battlemap-json"`,
 		`@click="saveBattlemapJSON()"`,
-		`:disabled="Boolean(battlemapJSONBusy) || !editorBattlemap?.id"`,
+		`:disabled="Boolean(battlemapJSONBusy) || !editorBattlemap"`,
 	} {
 		if !strings.Contains(battlemapsHTML, binding) {
 			t.Errorf("battlemap JSON controls are missing UI binding %q", binding)
@@ -163,9 +163,12 @@ func TestBattlemapJSONUIWiring(t *testing.T) {
 	appJS := mustReadFile(t, filepath.Join(root, "web/static/app.js"))
 	save := appMethodSource(t, appJS, "async saveBattlemapJSON()")
 	for _, requirement := range []string{
-		`encodeURIComponent(battlemap.id)`,
-		`/export`,
-		`response.blob()`,
+		`format: "miniswar-battlemap"`,
+		`name: battlemap.name`,
+		`widthMm: battlemap.widthMm`,
+		`heightMm: battlemap.heightMm`,
+		`terrains: battlemap.terrains || []`,
+		`new Blob(`,
 		`link.download = filename`,
 		`this.messages =`,
 		`this.battlemapJSONBusy = ""`,
@@ -181,6 +184,7 @@ func TestBattlemapJSONUIWiring(t *testing.T) {
 		`"/api/battlemaps/import"`,
 		`method: "POST"`,
 		`await this.loadBattlemaps()`,
+		`generation !== this.battlemapSelectionGeneration`,
 		`this.selectBattlemapForEdit(payload.battlemap.id)`,
 		`input.value = ""`,
 		`this.messages =`,

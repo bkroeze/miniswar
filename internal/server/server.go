@@ -83,6 +83,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/battlemaps", s.listBattlemaps)
 	mux.HandleFunc("POST /api/battlemaps", s.createBattlemap)
 	mux.HandleFunc("POST /api/battlemaps/import", s.importBattlemap)
+	mux.HandleFunc("POST /api/battlemaps/validate", s.validateBattlemapFile)
 	mux.HandleFunc("GET /api/battlemaps/{id}", s.getBattlemap)
 	mux.HandleFunc("GET /api/battlemaps/{id}/export", s.exportBattlemap)
 	mux.HandleFunc("PATCH /api/battlemaps/{id}", s.updateBattlemap)
@@ -217,6 +218,19 @@ func (s *Server) importBattlemap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "battlemap": battlemap, "messages": []string{"Battlemap imported."}})
+}
+
+func (s *Server) validateBattlemapFile(w http.ResponseWriter, r *http.Request) {
+	var file store.BattlemapFile
+	if err := json.NewDecoder(r.Body).Decode(&file); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := store.ValidateBattlemapFile(file); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "messages": []string{}})
 }
 
 func (s *Server) getBattlemap(w http.ResponseWriter, r *http.Request) {

@@ -1534,6 +1534,11 @@ func TestBattlemapJSONExportImportRoundTrip(t *testing.T) {
 		t.Fatalf("portable battlemap contains built-in status: %s", exportBody)
 	}
 
+	res = request(t, srv, http.MethodPost, "/api/battlemaps/validate", exportBody)
+	if res.Code != http.StatusOK {
+		t.Fatalf("validation status %d: %s", res.Code, res.Body.String())
+	}
+
 	res = request(t, srv, http.MethodPost, "/api/battlemaps/import", exportBody)
 	if res.Code != http.StatusCreated {
 		t.Fatalf("import status %d: %s", res.Code, res.Body.String())
@@ -1588,6 +1593,10 @@ func TestBattlemapJSONExportImportRoundTrip(t *testing.T) {
 		"missing terrains":   `{"format":"miniswar-battlemap","version":1,"name":"Bad","widthMm":100,"heightMm":100}`,
 	} {
 		t.Run(name, func(t *testing.T) {
+			res = request(t, srv, http.MethodPost, "/api/battlemaps/validate", body)
+			if res.Code != http.StatusBadRequest {
+				t.Fatalf("invalid validation status %d: %s", res.Code, res.Body.String())
+			}
 			res = request(t, srv, http.MethodPost, "/api/battlemaps/import", body)
 			if res.Code != http.StatusBadRequest {
 				t.Fatalf("invalid import status %d: %s", res.Code, res.Body.String())

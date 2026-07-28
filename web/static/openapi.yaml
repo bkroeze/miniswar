@@ -117,6 +117,27 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '500':
           $ref: '#/components/responses/InternalError'
+  /api/battlemaps/validate:
+    post:
+      tags: [Battlemaps]
+      operationId: validateBattlemapFile
+      summary: Validate a battlemap JSON document
+      description: Applies the portable battlemap rules without creating or updating stored data.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BattlemapFile'
+      responses:
+        '200':
+          description: The battlemap document is valid and can be imported.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BattlemapValidationResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
   /api/battlemaps/{id}/export:
     parameters:
       - name: id
@@ -816,6 +837,18 @@ components:
           const: true
         battlemap:
           $ref: '#/components/schemas/Battlemap'
+        messages:
+          type: array
+          items:
+            type: string
+    BattlemapValidationResponse:
+      type: object
+      additionalProperties: false
+      required: [ok, messages]
+      properties:
+        ok:
+          type: boolean
+          const: true
         messages:
           type: array
           items:

@@ -780,6 +780,18 @@ function createMiniswarApp() {
           heightMm: battlemap.heightMm,
           terrains: battlemap.terrains || [],
         };
+        const response = await fetch("/api/battlemaps/validate", {
+          method: "POST",
+          headers: { Accept: "application/json", "Content-Type": "application/json" },
+          body: JSON.stringify(portableDocument),
+        });
+        const payload = await this.readBattlemapJSONResponse(response);
+        if (!response.ok || !payload?.ok) {
+          const status = response.status ? ` (HTTP ${response.status})` : "";
+          this.messages = this.battlemapJSONFeedback(payload);
+          if (!this.messages.length) this.messages = [`Could not save ${battlemap.name} as JSON${status}. Fix the battlemap and try again.`];
+          return false;
+        }
         const filename = this.battlemapJSONFilename(null, battlemap);
         const blob = new Blob([`${JSON.stringify(portableDocument, null, 2)}\n`], { type: "application/json" });
         const objectURL = URL.createObjectURL(blob);

@@ -91,17 +91,31 @@ func (s *Store) ExportBattlemap(id string) (BattlemapFile, error) {
 }
 
 func (s *Store) ImportBattlemap(file BattlemapFile) (game.Battlemap, error) {
+	if err := ValidateBattlemapFile(file); err != nil {
+		return game.Battlemap{}, err
+	}
+
+	battlemap := game.Battlemap{
+		Name:     file.Name,
+		WidthMM:  file.WidthMM,
+		HeightMM: file.HeightMM,
+		Terrains: file.Terrains,
+	}
+	return s.CreateBattlemap(battlemap)
+}
+
+func ValidateBattlemapFile(file BattlemapFile) error {
 	if file.Format != BattlemapFileFormat {
-		return game.Battlemap{}, invalidBattlemapFile("format must be %q", BattlemapFileFormat)
+		return invalidBattlemapFile("format must be %q", BattlemapFileFormat)
 	}
 	if file.Version != BattlemapFileVersion {
-		return game.Battlemap{}, invalidBattlemapFile("version must be %d", BattlemapFileVersion)
+		return invalidBattlemapFile("version must be %d", BattlemapFileVersion)
 	}
 	if file.WidthMM <= 0 || file.HeightMM <= 0 {
-		return game.Battlemap{}, invalidBattlemapFile("battlemap dimensions must be greater than 0")
+		return invalidBattlemapFile("battlemap dimensions must be greater than 0")
 	}
 	if file.Terrains == nil {
-		return game.Battlemap{}, invalidBattlemapFile("terrains must be an array")
+		return invalidBattlemapFile("terrains must be an array")
 	}
 
 	battlemap := game.Battlemap{
@@ -111,9 +125,9 @@ func (s *Store) ImportBattlemap(file BattlemapFile) (game.Battlemap, error) {
 		Terrains: file.Terrains,
 	}
 	if err := game.ValidateBattlemap(battlemap); err != nil {
-		return game.Battlemap{}, invalidBattlemapFile("%v", err)
+		return invalidBattlemapFile("%v", err)
 	}
-	return s.CreateBattlemap(battlemap)
+	return nil
 }
 
 func (s *Store) CreateBattlemap(battlemap game.Battlemap) (game.Battlemap, error) {

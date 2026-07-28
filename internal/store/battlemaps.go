@@ -9,6 +9,22 @@ import (
 	"miniswar/internal/game"
 )
 
+const (
+	BattlemapFileFormat  = "miniswar-battlemap"
+	BattlemapFileVersion = 1
+)
+
+var ErrInvalidBattlemapFile = errors.New("invalid battlemap file")
+
+type BattlemapFile struct {
+	Format   string             `json:"format"`
+	Version  int                `json:"version"`
+	Name     string             `json:"name"`
+	WidthMM  float64            `json:"widthMm"`
+	HeightMM float64            `json:"heightMm"`
+	Terrains []game.TerrainZone `json:"terrains"`
+}
+
 func (s *Store) SeedBattlemaps() error {
 	for _, battlemap := range game.Battlemaps() {
 		game.NormalizeBattlemap(&battlemap)
@@ -57,6 +73,42 @@ func (s *Store) ListBattlemaps() ([]game.Battlemap, error) {
 func (s *Store) GetBattlemap(id string) (game.Battlemap, error) {
 	row := s.db.QueryRow(`select id, name, width_mm, height_mm, terrain_json, is_builtin from battlemaps where id = ?`, id)
 	return scanBattlemap(row)
+}
+
+func (s *Store) ExportBattlemap(id string) (BattlemapFile, error) {
+	battlemap, err := s.GetBattlemap(id)
+	if err != nil {
+		return BattlemapFile{}, err
+	}
+	return BattlemapFile{
+		Format:   BattlemapFileFormat,
+		Version:  BattlemapFileVersion,
+		Name:     battlemap.Name,
+		WidthMM:  battlemap.WidthMM,
+		HeightMM: battlemap.HeightMM,
+		Terrains: battlemap.Terrains,
+	}, nil
+}
+
+func (s *Store) ImportBattlemap(file BattlemapFile) (game.Battlemap, error) {
+	if file.Format != BattlemapFileFormat {
+		return game.Battlemap{}, invalidBattlemapFile("format must be %q", BattlemapFileFormat)
+	}
+	if file.Version != BattlemapFileVersion {
+		return game.Battlemap{}, invalidBattlemapFile("version must be %d", BattlemapFileVersion)
+	}
+
+	battlemap := game.Battlemap{
+		Name:     file.Name,
+		WidthMM:  file.WidthMM,
+		HeightMM: file.HeightMM,
+		Terrains: file.Terrains,
+	}
+	game.NormalizeBattlemap(&battlemap)
+	if err := game.ValidateBattlemap(battlemap); err != nil {
+		return game.Battlemap{}, invalidBattlemapFile("%v", err)
+	}
+	return s.CreateBattlemap(battlemap)
 }
 
 func (s *Store) CreateBattlemap(battlemap game.Battlemap) (game.Battlemap, error) {
@@ -148,4 +200,9 @@ func scanBattlemap(scanner battlemapScanner) (game.Battlemap, error) {
 	game.NormalizeBattlemap(&battlemap)
 	battlemap.IsBuiltin = isBuiltin == 1
 	return battlemap, nil
+}
+
+func invalidBattlemapFile(format string, args ...any) error {
+	allArgs := append([]any{ErrInvalidBattlemapFile}, args...)
+	return fmt.Errorf("%w: "+format, allArgs...)
 }

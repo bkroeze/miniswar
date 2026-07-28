@@ -1479,6 +1479,111 @@ func TestBattlemapHTTPCRUDAndValidation(t *testing.T) {
 	}
 }
 
+func TestBattlemapJSONExportImportRoundTrip(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	source, err := st.CreateBattlemap(game.Battlemap{
+		Name:     `River "Crossing"/..`,
+		WidthMM:  1325,
+		HeightMM: 875,
+		Terrains: []game.TerrainZone{{
+			ID:     "ford-1",
+			Type:   game.TerrainWater,
+			Label:  "Shallow Ford",
+			Shape:  "rect",
+			X:      125,
+			Y:      240,
+			Width:  350,
+			Height: 90,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := New(st, game.NewEngine(1)).Routes()
+	res := request(t, srv, http.MethodGet, "/api/battlemaps/"+source.ID+"/export", "")
+	if res.Code != http.StatusOK {
+		t.Fatalf("export status %d: %s", res.Code, res.Body.String())
+	}
+	if got := res.Header().Get("Content-Disposition"); got != `attachment; filename="River-Crossing.json"` {
+		t.Fatalf("Content-Disposition = %q", got)
+	}
+	exportBody := res.Body.String()
+	var exported store.BattlemapFile
+	if err := json.Unmarshal([]byte(exportBody), &exported); err != nil {
+		t.Fatal(err)
+	}
+	if exported.Format != store.BattlemapFileFormat || exported.Version != store.BattlemapFileVersion ||
+		exported.Name != source.Name || exported.WidthMM != source.WidthMM || exported.HeightMM != source.HeightMM ||
+		!reflect.DeepEqual(exported.Terrains, source.Terrains) {
+		t.Fatalf("exported battlemap = %#v", exported)
+	}
+	var rawExport map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(exportBody), &rawExport); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := rawExport["id"]; ok {
+		t.Fatalf("portable battlemap contains internal id: %s", exportBody)
+	}
+	if _, ok := rawExport["isBuiltin"]; ok {
+		t.Fatalf("portable battlemap contains built-in status: %s", exportBody)
+	}
+
+	res = request(t, srv, http.MethodPost, "/api/battlemaps/import", exportBody)
+	if res.Code != http.StatusCreated {
+		t.Fatalf("import status %d: %s", res.Code, res.Body.String())
+	}
+	var importedResponse struct {
+		OK        bool           `json:"ok"`
+		Battlemap game.Battlemap `json:"battlemap"`
+		Messages  []string       `json:"messages"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &importedResponse); err != nil {
+		t.Fatal(err)
+	}
+	imported := importedResponse.Battlemap
+	if !importedResponse.OK || !slices.Equal(importedResponse.Messages, []string{"Battlemap imported."}) {
+		t.Fatalf("import response = %#v", importedResponse)
+	}
+	if imported.ID == "" || imported.ID == source.ID || imported.IsBuiltin ||
+		imported.Name != source.Name || imported.WidthMM != source.WidthMM || imported.HeightMM != source.HeightMM ||
+		!reflect.DeepEqual(imported.Terrains, source.Terrains) {
+		t.Fatalf("imported battlemap = %#v, source = %#v", imported, source)
+	}
+
+	res = request(t, srv, http.MethodGet, "/api/battlemaps/"+imported.ID+"/export", "")
+	if res.Code != http.StatusOK {
+		t.Fatalf("re-export status %d: %s", res.Code, res.Body.String())
+	}
+	var reexported store.BattlemapFile
+	if err := json.Unmarshal(res.Body.Bytes(), &reexported); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(reexported, exported) {
+		t.Fatalf("re-exported battlemap = %#v, want %#v", reexported, exported)
+	}
+
+	badFormat := exported
+	badFormat.Format = "not-a-miniswar-battlemap"
+	badVersion := exported
+	badVersion.Version++
+	for _, invalid := range []store.BattlemapFile{badFormat, badVersion} {
+		body, err := json.Marshal(invalid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res = request(t, srv, http.MethodPost, "/api/battlemaps/import", string(body))
+		if res.Code != http.StatusBadRequest {
+			t.Fatalf("invalid import status %d: %s", res.Code, res.Body.String())
+		}
+	}
+}
+
 func TestCreateGameCopiesSavedBattlemap(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "test.sqlite"))
 	if err != nil {

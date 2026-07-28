@@ -139,6 +139,59 @@ func TestArmyTemplateJSONUIWiring(t *testing.T) {
 	}
 }
 
+func TestBattlemapJSONUIWiring(t *testing.T) {
+	root := repoRoot(t)
+	battlemapsHTML := mustReadFile(t, filepath.Join(root, "web/templates/battlemaps.html"))
+	for _, binding := range []string{
+		`id="battlemap-json-file"`,
+		`name="battlemap-json-file"`,
+		`accept=".json,application/json"`,
+		`@change="loadBattlemapJSON($event)"`,
+		`id="load-battlemap-json"`,
+		`name="load-battlemap-json"`,
+		`@click="chooseBattlemapJSONFile()"`,
+		`id="save-battlemap-json"`,
+		`name="save-battlemap-json"`,
+		`@click="saveBattlemapJSON()"`,
+		`:disabled="Boolean(battlemapJSONBusy) || !editorBattlemap?.id"`,
+	} {
+		if !strings.Contains(battlemapsHTML, binding) {
+			t.Errorf("battlemap JSON controls are missing UI binding %q", binding)
+		}
+	}
+
+	appJS := mustReadFile(t, filepath.Join(root, "web/static/app.js"))
+	save := appMethodSource(t, appJS, "async saveBattlemapJSON()")
+	for _, requirement := range []string{
+		`encodeURIComponent(battlemap.id)`,
+		`/export`,
+		`response.blob()`,
+		`link.download = filename`,
+		`this.messages =`,
+		`this.battlemapJSONBusy = ""`,
+	} {
+		if !strings.Contains(save, requirement) {
+			t.Errorf("saveBattlemapJSON must include %q; source:\n%s", requirement, save)
+		}
+	}
+
+	load := appMethodSource(t, appJS, "async loadBattlemapJSON(event)")
+	for _, requirement := range []string{
+		`JSON.parse(await file.text())`,
+		`"/api/battlemaps/import"`,
+		`method: "POST"`,
+		`await this.loadBattlemaps()`,
+		`this.selectBattlemapForEdit(payload.battlemap.id)`,
+		`input.value = ""`,
+		`this.messages =`,
+		`this.battlemapJSONBusy = ""`,
+	} {
+		if !strings.Contains(load, requirement) {
+			t.Errorf("loadBattlemapJSON must include %q; source:\n%s", requirement, load)
+		}
+	}
+}
+
 func TestRemotePlayerAccessUIWiring(t *testing.T) {
 	root := repoRoot(t)
 	indexHTML := mustReadFile(t, filepath.Join(root, "web/templates/index.html"))

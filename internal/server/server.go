@@ -82,7 +82,10 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/catalog/filters", s.catalogFilters)
 	mux.HandleFunc("GET /api/battlemaps", s.listBattlemaps)
 	mux.HandleFunc("POST /api/battlemaps", s.createBattlemap)
+	mux.HandleFunc("POST /api/battlemaps/import", s.importBattlemap)
+	mux.HandleFunc("POST /api/battlemaps/validate", s.validateBattlemapFile)
 	mux.HandleFunc("GET /api/battlemaps/{id}", s.getBattlemap)
+	mux.HandleFunc("GET /api/battlemaps/{id}/export", s.exportBattlemap)
 	mux.HandleFunc("PATCH /api/battlemaps/{id}", s.updateBattlemap)
 	mux.HandleFunc("DELETE /api/battlemaps/{id}", s.deleteBattlemap)
 	mux.HandleFunc("GET /api/army-templates", s.listArmyTemplates)
@@ -199,6 +202,37 @@ func (s *Server) createBattlemap(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "battlemap": battlemap, "messages": []string{"Battlemap created."}})
 }
 
+func (s *Server) importBattlemap(w http.ResponseWriter, r *http.Request) {
+	var file store.BattlemapFile
+	if err := json.NewDecoder(r.Body).Decode(&file); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	battlemap, err := s.store.ImportBattlemap(file)
+	if err != nil {
+		if errors.Is(err, store.ErrInvalidBattlemapFile) {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "battlemap": battlemap, "messages": []string{"Battlemap imported."}})
+}
+
+func (s *Server) validateBattlemapFile(w http.ResponseWriter, r *http.Request) {
+	var file store.BattlemapFile
+	if err := json.NewDecoder(r.Body).Decode(&file); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := store.ValidateBattlemapFile(file); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "messages": []string{}})
+}
+
 func (s *Server) getBattlemap(w http.ResponseWriter, r *http.Request) {
 	battlemap, err := s.store.GetBattlemap(r.PathValue("id"))
 	if err != nil {
@@ -210,6 +244,20 @@ func (s *Server) getBattlemap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "battlemap": battlemap, "messages": []string{}})
+}
+
+func (s *Server) exportBattlemap(w http.ResponseWriter, r *http.Request) {
+	file, err := s.store.ExportBattlemap(r.PathValue("id"))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeErrorMessage(w, http.StatusNotFound, missingResource("battlemap", r.PathValue("id")))
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, portableJSONFilename(file.Name, "battlemap")))
+	writeJSON(w, http.StatusOK, file)
 }
 
 func (s *Server) updateBattlemap(w http.ResponseWriter, r *http.Request) {
@@ -316,7 +364,7 @@ func (s *Server) exportArmyTemplate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, armyTemplateFilename(file.Name)))
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, portableJSONFilename(file.Name, "army-template")))
 	writeJSON(w, http.StatusOK, file)
 }
 
@@ -338,7 +386,7 @@ func (s *Server) importArmyTemplate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "template": template, "messages": []string{"Template imported."}})
 }
 
-func armyTemplateFilename(name string) string {
+func portableJSONFilename(name, fallback string) string {
 	filename := strings.Trim(strings.Map(func(char rune) rune {
 		switch {
 		case char >= 'a' && char <= 'z', char >= 'A' && char <= 'Z', char >= '0' && char <= '9', char == '-', char == '_':
@@ -350,7 +398,7 @@ func armyTemplateFilename(name string) string {
 		}
 	}, name), "-_")
 	if filename == "" {
-		filename = "army-template"
+		filename = fallback
 	}
 	return filename + ".json"
 }

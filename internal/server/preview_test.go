@@ -197,6 +197,7 @@ func TestOpenAPIRoute(t *testing.T) {
 		!strings.Contains(body, "/api/games/join:") || !strings.Contains(body, "/api/games/session:") || !strings.Contains(body, "PlayerBearer:") ||
 		!strings.Contains(body, "AdminBearer:") || !strings.Contains(body, "/api/catalog/units:") || !strings.Contains(body, "/api/catalog/filters:") ||
 		!strings.Contains(body, "/api/armies:") || !strings.Contains(body, "/api/battlemaps:") ||
+		!strings.Contains(body, "/api/battlemaps/import:") || !strings.Contains(body, "/api/battlemaps/{id}/export:") ||
 		!strings.Contains(body, "/api/army-templates/import:") || !strings.Contains(body, "/api/army-templates/{id}/export:") {
 		t.Fatalf("OpenAPI response is missing a documented API route:\n%s", body)
 	}

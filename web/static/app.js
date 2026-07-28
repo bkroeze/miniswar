@@ -48,6 +48,8 @@ function createMiniswarApp() {
     armies: [],
     battlemaps: [],
     editorBattlemap: null,
+    battlemapJSONBusy: "",
+    battlemapSelectionGeneration: 0,
     selectedTerrainId: "",
     armyDefaultsApplied: false,
     camera: { x: 0, y: 0, width: 760, height: 520 },
@@ -712,17 +714,185 @@ function createMiniswarApp() {
     cloneBattlemap(battlemap) {
       return JSON.parse(JSON.stringify(battlemap));
     },
+    battlemapJSONFeedback(payload) {
+      return [
+        ...(Array.isArray(payload?.messages) ? payload.messages : []),
+        ...(Array.isArray(payload?.errors) ? payload.errors : []),
+      ]
+        .filter((message) => typeof message === "string" && message.trim())
+        .map((message) => message.trim());
+    },
+
+    async readBattlemapJSONResponse(response) {
+      try {
+        return await response.json();
+      } catch {
+        return null;
+      }
+    },
+
+    battlemapJSONFilename(response, battlemap) {
+      const disposition = response?.headers?.get("Content-Disposition") || "";
+      const encodedMatch = disposition.match(/filename\*\s*=\s*(?:UTF-8'')?([^;]+)/i);
+      const filenameMatch = disposition.match(/filename\s*=\s*(?:"([^"]+)"|([^;]+))/i);
+      let filename = encodedMatch?.[1] || filenameMatch?.[1] || filenameMatch?.[2] || "";
+      filename = filename.trim().replace(/^["']|["']$/g, "");
+      try {
+        filename = decodeURIComponent(filename);
+      } catch {
+        filename = "";
+      }
+      filename = (filename.split(/[\\/]/).pop() || "")
+        .replace(/[\u0000-\u001f\u007f]/g, "")
+        .replace(/[<>:"|?*]/g, "-")
+        .trim();
+      if (!filename) {
+        const stem = String(battlemap?.name || "battlemap")
+          .normalize("NFKD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .toLocaleLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-+|-+$/g, "");
+        filename = `${stem || "battlemap"}.json`;
+      } else if (!filename.toLocaleLowerCase().endsWith(".json")) {
+        filename += ".json";
+      }
+      return filename;
+    },
+
+    chooseBattlemapJSONFile() {
+      if (this.battlemapJSONBusy) return false;
+      this.$refs.battlemapJSONFile?.click();
+      return true;
+    },
+
+    async saveBattlemapJSON() {
+      if (!this.editorBattlemap || this.battlemapJSONBusy) return false;
+      const battlemap = this.cloneBattlemap(this.editorBattlemap);
+      this.battlemapJSONBusy = "save";
+      this.messages = [];
+      try {
+        const portableDocument = {
+          format: "miniswar-battlemap",
+          version: 1,
+          name: battlemap.name,
+          widthMm: battlemap.widthMm,
+          heightMm: battlemap.heightMm,
+          terrains: battlemap.terrains || [],
+        };
+        const response = await fetch("/api/battlemaps/validate", {
+          method: "POST",
+          headers: { Accept: "application/json", "Content-Type": "application/json" },
+          body: JSON.stringify(portableDocument),
+        });
+        const payload = await this.readBattlemapJSONResponse(response);
+        if (!response.ok || !payload?.ok) {
+          const status = response.status ? ` (HTTP ${response.status})` : "";
+          this.messages = this.battlemapJSONFeedback(payload);
+          if (!this.messages.length) this.messages = [`Could not save ${battlemap.name} as JSON${status}. Fix the battlemap and try again.`];
+          return false;
+        }
+        const filename = this.battlemapJSONFilename(null, battlemap);
+        const blob = new Blob([`${JSON.stringify(portableDocument, null, 2)}\n`], { type: "application/json" });
+        const objectURL = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = objectURL;
+        link.download = filename;
+        link.hidden = true;
+        try {
+          document.body.appendChild(link);
+          link.click();
+        } finally {
+          link.remove();
+          URL.revokeObjectURL(objectURL);
+        }
+        this.messages = [`Saved ${battlemap.name} as ${filename}.`];
+        return true;
+      } catch (error) {
+        const detail = error instanceof Error && error.message ? `: ${error.message}` : "";
+        this.messages = [`Could not save ${battlemap.name} as JSON${detail}. Check your connection and try again.`];
+        return false;
+      } finally {
+        this.battlemapJSONBusy = "";
+      }
+    },
+
+    async loadBattlemapJSON(event) {
+      const input = event?.target;
+      const file = input?.files?.[0];
+      if (!file) {
+        if (input) input.value = "";
+        return false;
+      }
+      if (this.battlemapJSONBusy) {
+        input.value = "";
+        return false;
+      }
+
+      const fileLabel = file.name || "selected file";
+      const generation = this.battlemapSelectionGeneration;
+      this.battlemapJSONBusy = "load";
+      this.messages = [];
+      try {
+        let portableDocument;
+        try {
+          portableDocument = JSON.parse(await file.text());
+        } catch {
+          this.messages = [`${fileLabel} is not valid JSON. Choose a JSON file exported from a battlemap.`];
+          return false;
+        }
+
+        const response = await fetch("/api/battlemaps/import", {
+          method: "POST",
+          headers: { Accept: "application/json", "Content-Type": "application/json" },
+          body: JSON.stringify(portableDocument),
+        });
+        const payload = await this.readBattlemapJSONResponse(response);
+        if (!response.ok || !payload?.ok || !payload?.battlemap?.id) {
+          const status = response.status ? ` (HTTP ${response.status})` : "";
+          this.messages = this.battlemapJSONFeedback(payload);
+          if (!this.messages.length) this.messages = [`Could not load ${fileLabel}${status}. Check that it is a battlemap JSON export.`];
+          return false;
+        }
+
+        await this.loadBattlemaps();
+        if (generation !== this.battlemapSelectionGeneration) return false;
+        this.selectBattlemapForEdit(payload.battlemap.id);
+        if (this.editorBattlemap?.id !== payload.battlemap.id) {
+          this.messages = [`Imported ${payload.battlemap.name || fileLabel}, but could not select the new battlemap. Refresh and choose it from Maps.`];
+          return false;
+        }
+        this.setup.battlemapId = payload.battlemap.id;
+        this.renderArena();
+        this.messages = [
+          `Loaded ${this.editorBattlemap.name} from ${fileLabel}.`,
+          ...this.battlemapJSONFeedback(payload),
+        ];
+        return true;
+      } catch (error) {
+        const detail = error instanceof Error && error.message ? `: ${error.message}` : "";
+        this.messages = [`Could not load ${fileLabel}${detail}. Check your connection and try again.`];
+        return false;
+      } finally {
+        this.battlemapJSONBusy = "";
+        input.value = "";
+      }
+    },
+
 
     selectBattlemapForEdit(id) {
       const battlemap = this.battlemaps.find((candidate) => candidate.id === id);
       if (!battlemap) return;
+      this.battlemapSelectionGeneration += 1;
       this.editorBattlemap = this.cloneBattlemap(battlemap);
+      this.editorBattlemap.isBuiltin = Boolean(this.editorBattlemap.isBuiltin);
       this.editorBattlemap.terrains ||= [];
       this.selectedTerrainId = this.editorBattlemap.terrains[0]?.id || "";
       void this.renderEditorTerrainSoon();
     },
 
     newBattlemap() {
+      this.battlemapSelectionGeneration += 1;
       this.editorBattlemap = {
         id: "",
         name: "New Battlemap",

@@ -23,7 +23,7 @@ tags:
   - name: Armies
     description: Stored army roster discovery.
   - name: Battlemaps
-    description: Stored battlemap discovery.
+    description: Stored battlemap discovery and portability.
   - name: Play
     description: Version-checked gameplay operations.
   - name: Events
@@ -94,6 +94,80 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/BattlemapListResponse'}
         '500': {$ref: '#/components/responses/InternalError'}
+  /api/battlemaps/import:
+    post:
+      tags: [Battlemaps]
+      operationId: importBattlemap
+      summary: Import a battlemap JSON document
+      description: Validates and creates a new custom battlemap with a fresh internal identifier.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BattlemapFile'
+      responses:
+        '201':
+          description: Battlemap imported.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BattlemapImportResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/battlemaps/validate:
+    post:
+      tags: [Battlemaps]
+      operationId: validateBattlemapFile
+      summary: Validate a battlemap JSON document
+      description: Applies the portable battlemap rules without creating or updating stored data.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BattlemapFile'
+      responses:
+        '200':
+          description: The battlemap document is valid and can be imported.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BattlemapValidationResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /api/battlemaps/{id}/export:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Opaque battlemap identifier.
+        schema:
+          type: string
+          minLength: 1
+    get:
+      tags: [Battlemaps]
+      operationId: exportBattlemap
+      summary: Export a battlemap JSON document
+      description: Returns the portable document directly and supplies a safe `.json` filename in `Content-Disposition`.
+      responses:
+        '200':
+          description: Portable battlemap JSON document.
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+              description: Attachment filename suitable for saving the document.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BattlemapFile'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /api/army-templates/import:
     post:
       tags: [Army Templates]
@@ -730,6 +804,57 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
   schemas:
+    BattlemapFile:
+      type: object
+      additionalProperties: false
+      required: [format, version, name, widthMm, heightMm, terrains]
+      properties:
+        format:
+          type: string
+          const: miniswar-battlemap
+        version:
+          type: integer
+          const: 1
+        name:
+          type: string
+          minLength: 1
+          pattern: '\S'
+        widthMm:
+          type: number
+          exclusiveMinimum: 0
+        heightMm:
+          type: number
+          exclusiveMinimum: 0
+        terrains:
+          type: array
+          items:
+            $ref: '#/components/schemas/TerrainZone'
+    BattlemapImportResponse:
+      type: object
+      additionalProperties: false
+      required: [ok, battlemap, messages]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        battlemap:
+          $ref: '#/components/schemas/Battlemap'
+        messages:
+          type: array
+          items:
+            type: string
+    BattlemapValidationResponse:
+      type: object
+      additionalProperties: false
+      required: [ok, messages]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        messages:
+          type: array
+          items:
+            type: string
     ArmyTemplateFile:
       type: object
       additionalProperties: false
@@ -1655,8 +1780,8 @@ components:
         shape: {type: string}
         x: {type: number}
         y: {type: number}
-        width: {type: number, minimum: 0}
-        height: {type: number, minimum: 0}
+        width: {type: number, exclusiveMinimum: 0}
+        height: {type: number, exclusiveMinimum: 0}
     Unit:
       type: object
       additionalProperties: false

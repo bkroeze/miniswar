@@ -885,6 +885,7 @@ function createMiniswarApp() {
       if (!battlemap) return;
       this.battlemapSelectionGeneration += 1;
       this.editorBattlemap = this.cloneBattlemap(battlemap);
+      this.editorBattlemap.isBuiltin = Boolean(this.editorBattlemap.isBuiltin);
       this.editorBattlemap.terrains ||= [];
       this.selectedTerrainId = this.editorBattlemap.terrains[0]?.id || "";
       void this.renderEditorTerrainSoon();

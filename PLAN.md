@@ -16,7 +16,7 @@ Miniswar is a Go web app with SQLite-backed game state, JSON APIs for all game a
 - The arena is rendered entirely in SVG using millimeter coordinates. Each unit has a player-colored formation footprint and an upright, map-edge-clamped label showing its name, assigned Commander or Champion name, activation checkmark, and broken marker. Minis are rectangles sized by base dimensions, with facing and officer-role markers; broken units remain visible but are non-interactive. Contextual controls remain adjacent to the selected unit.
 - During play, the browser uses a top gameplay banner plus SVG controls near the active unit instead of a right-side action form. The active unit's move control opens clickable forward and backward movement bars, and eligible shooting units can open server-provided clickable target crosses. Feedback and read-only step history live in collapsible left-bar sections with unit details. Players may request a fork from a viewed step, the opposing player must accept it, and the URL follows the selected branch and step.
 - Current and historical game-state responses include a monotonic `stateVersion`, a normalized machine-actionable `decision`, and complete legal action options with submit-ready request bodies and parameter constraints. Agents can preview deterministic actions without persistence and use SSE notifications to wait for state changes without the browser.
-- Battlemaps are saved in SQLite with dimensions and rectangular terrain zones. The browser includes a battlemap editor, and active games copy the chosen map definition so later library edits do not mutate saved or rewindable game state.
+- Battlemaps are saved in SQLite with dimensions and rectangular terrain zones. The browser editor can load and save portable, versioned battlemap JSON files, and active games copy the chosen map definition so later library edits do not mutate saved or rewindable game state.
 - Setup can use saved army rosters for either player, or fall back to manual units when no roster is selected.
 - Unit layout uses stable mini keys like `p1-u1-m01`; the officer defaults to one of the center positions in the front rank. A roster or template can attach a single Champion or Command (X) character to a parent unit, subject to race, nesting, and maximum-size rules; the attached character becomes its officer.
 
@@ -55,7 +55,10 @@ Miniswar is a Go web app with SQLite-backed game state, JSON APIs for all game a
 - Battlemap API:
   - `GET /api/battlemaps` lists saved battlemaps.
   - `POST /api/battlemaps` creates a battlemap from `{ "name": string, "widthMm": number, "heightMm": number, "terrains": [] }`; omitted dimensions default to `760x520mm` and omitted terrain defaults to an empty list.
+  - `POST /api/battlemaps/import` validates a portable battlemap document and creates a custom battlemap with a fresh internal ID.
+  - `POST /api/battlemaps/validate` validates a portable battlemap document without changing stored data.
   - `GET /api/battlemaps/{id}` returns one battlemap.
+  - `GET /api/battlemaps/{id}/export` returns a portable battlemap document with a safe JSON attachment filename.
   - `PATCH /api/battlemaps/{id}` updates custom battlemap name, dimensions, and terrain.
   - `DELETE /api/battlemaps/{id}` deletes custom battlemaps. Built-in starter maps are protected from update and delete.
 - Game API: `GET /api/openapi.yaml` serves the authoritative OpenAPI 3.1 contract for game creation, remote-seat access, inspection, version-checked play, deterministic previews, SSE notifications, history, negotiated forks, selected-branch redirects, and administrator-authenticated rewind. The source document is `web/static/openapi.yaml`.

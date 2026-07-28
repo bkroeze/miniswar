@@ -197,6 +197,11 @@ func TestBattlemapJSONUIWiring(t *testing.T) {
 			t.Errorf("loadBattlemapJSON must include %q; source:\n%s", requirement, load)
 		}
 	}
+
+	selectForEdit := appMethodSource(t, appJS, "selectBattlemapForEdit(id)")
+	if !strings.Contains(selectForEdit, "this.editorBattlemap.isBuiltin = Boolean(this.editorBattlemap.isBuiltin)") {
+		t.Errorf("selectBattlemapForEdit must normalize an omitted custom-map isBuiltin flag to false; source:\n%s", selectForEdit)
+	}
 }
 
 func TestRemotePlayerAccessUIWiring(t *testing.T) {
